@@ -4,6 +4,7 @@
 # Website: https://wnmp.org
 # License: GNU General Public License v3.0 (GPLv3)
 # Version: 1.75
+# 2026-12-01 PHP repair: always download and validate PIE, remove its cache when purging PHP, and strip Swoole loaders from restored PHP 8.6 configuration.
 # v1.75 2026-12-01 Prepare lowphp deployment: rename the PHP 8.6 installation/update label to php8.6 (lowphp), add PHP-FPM/lowphp selection to new virtual hosts, and inject per-domain Unix socket upstreams with lowphp.conf instead of enable-php.conf for both HTTP and HTTPS. Protect /low and /runtime before runtime handlers. Preserve lowphp.conf in Nginx backups and reuse an existing /home/passwd/.default without prompting or overwriting it. Nginx remains at the latest published mainline 1.31.10. English/Chinese scripts and documentation are synchronized to v1.75.
 # v1.74 2026-11-24 Nginx security update: full/standalone installations and wnmp update nginx now default to 1.31.10 in both the English and Chinese scripts. Released on 2026-11-23, 1.31.10 fixes excessive CPU usage in TLS 1.3 with ssl_early_data (CVE-2026-132779) and a separate CPU hogging issue with SSL upstream connections. The fixed stable release is 1.30.8, available by entering it manually at the upgrade prompt. Run wnmp update, then wnmp update nginx; accept 1.31.10 and verify with nginx -v. Updating the script alone does not upgrade an installed Nginx. Versioned source cache filenames, PHP defaults, extension choices and pinned security sources are unchanged. English/Chinese scripts, READMEs, website pages and release metadata are synchronized to v1.74.
 # v1.73 2026-11-19 Added PHP 8.6.0 final to full/standalone installation, component upgrades and PHP/FPM configuration. PHP 8.2–8.5 defaults remain 8.2.36, 8.3.37, 8.4.28 and 8.5.13. All six PHP 8.6 Swoole builds tested (v6.1.4, v6.2.6 full/minimal, v6.3.0-rc1, and master full/minimal) failed, so its menu reads php8.6 (no Swoole), skips Swoole/liburing and removes restored Swoole loading directives. PHP 8.6 uses built-in OPcache. Redis 6.3.0 and APCu 5.1.28 also failed to compile; PHP 8.6 instead builds tested, SHA256-verified upstream development snapshots pinned to Redis 5b60b125aba3 and APCu fb2c942552a3. Stable inotify 3.0.1 passed. Isolated PHP-FPM/FastCGI, APCu read/write and inotify watch tests passed. Run wnmp update, then wnmp update php; enter 8.6.0 to switch an older series, or press Enter if already on 8.6. Applications requiring Swoole should stay on PHP 8.2–8.5. English/Chinese scripts, READMEs, website pages and release metadata are synchronized to v1.73.
@@ -4037,6 +4038,32 @@ wnmp_restore_php_ini_backup() {
   echo "${label} Restored previous php.ini: ${php_ini_backup}"
 }
 
+wnmp_install_pie() (
+  local prefix="${1:-/usr/local/php}"
+  local downloaded="" installed="" version
+  [[ -x "$prefix/bin/php" ]] || return 1
+  mkdir -p "$WNMPDIR" || return 1
+  downloaded="$(mktemp "$WNMPDIR/pie.phar.download.XXXXXX")" || return 1
+  trap 'rm -f -- "$downloaded" "${downloaded}.part"; [[ -z "$installed" ]] || rm -f -- "$installed"' EXIT
+
+  echo "[pie] Downloading a fresh PIE package; existing cache will not be reused."
+  if ! download_with_mirrors "https://github.com/php/pie/releases/latest/download/pie.phar" "$downloaded"; then
+    echo "[pie][ERROR] Download failed; refusing to use an old cached package." >&2
+    return 1
+  fi
+  # Test with the target PHP, without php.ini or an environment bypass of Box checks.
+  if ! version="$(env -u BOX_REQUIREMENT_CHECKER "$prefix/bin/php" -n "$downloaded" --version 2>&1)" ||
+     [[ "$version" != *"PHP Installer for Extensions"* ]]; then
+    printf '[pie][ERROR] The downloaded package cannot run with the target PHP:\n%s\n' "$version" >&2
+    return 1
+  fi
+  installed="$(mktemp "$prefix/bin/pie.install.XXXXXX")" || return 1
+  install -m 755 "$downloaded" "$installed" || return 1
+  mv -f -- "$downloaded" "$WNMPDIR/pie.phar" || return 1
+  mv -f -- "$installed" "$prefix/bin/pie" || return 1
+  printf '[pie] %s\n' "$version"
+)
+
 # Stable Redis/APCu releases do not yet build with PHP 8.6. Pin tested upstream snapshots.
 wnmp_install_php86_extensions() (
   local prefix="${1:-/usr/local/php}"
@@ -4151,7 +4178,7 @@ wnmp_secure_php_config() {
       key=key_of($0)
       if (key == "memory_limit" || key == "post_max_size" || key == "upload_max_filesize") next
       if (php85 && key == "fatal_error_backtraces") next
-      if (php86 && key == "extension" && extension_name($0) == "swoole") next
+      if (php86 && (key == "extension" || key == "zend_extension") && extension_name($0) == "swoole") next
       if (php86 && key == "zend_extension" && extension_name($0) == "opcache") next
       print
     }
@@ -4227,6 +4254,8 @@ purge_php() {
   systemctl disable php-fpm 2>/dev/null || true
   rm -f /etc/systemd/system/php-fpm.service
   systemctl daemon-reload || true
+
+  rm -f -- "${WNMPDIR:-/root/sourcewnmp}/pie.phar"
 
   rm -rf /usr/local/php /etc/php* /var/log/php* /var/run/php* \
          /usr/bin/php /usr/bin/phpize /usr/bin/php-config \
@@ -5925,10 +5954,7 @@ EOF
   fi
 
   cd "$WNMPDIR"
-  if [ ! -f "pie.phar" ]; then
-    download_with_mirrors "https://github.com/php/pie/releases/latest/download/pie.phar" "$WNMPDIR/pie.phar"
-  fi
-  cp "$WNMPDIR"/pie.phar /usr/local/php/bin/pie && chmod +x /usr/local/php/bin/pie
+  wnmp_install_pie || return 1
 
   if [[ "$php_version" != 8.6.* ]]; then
     rm -rf swoole-src
@@ -7941,12 +7967,7 @@ fi
 
   cd "$WNMPDIR"
 
-  if [ ! -f "pie.phar" ]; then
-   download_with_mirrors "https://github.com/php/pie/releases/latest/download/pie.phar" "$WNMPDIR/pie.phar"
-   
-  fi
-
-  cp "$WNMPDIR"/pie.phar /usr/local/php/bin/pie && chmod +x /usr/local/php/bin/pie
+  wnmp_install_pie || exit 1
 
 
 if [[ "$php_version" != 8.6.* ]]; then

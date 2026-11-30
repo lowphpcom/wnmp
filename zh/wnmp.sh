@@ -4,6 +4,7 @@
 # Website: https://wnmp.org
 # License: GNU General Public License v3.0 (GPLv3)
 # Version: 1.75
+# 2026-12-01 PHP 修复：每次重新下载并验证 PIE，删除 PHP 时清除 PIE 缓存，PHP 8.6 恢复备份配置后清理 Swoole 加载指令。
 # v1.75 2026-12-01 预备 lowphp 架构部署：PHP 8.6 安装/更新标识改为 php8.6 (lowphp)，新建虚拟主机新增 PHP-FPM/lowphp 菜单，HTTP/HTTPS 均按选择自动注入独立域名 Unix socket 上游及 lowphp.conf，lowphp 站点不加载 enable-php.conf。在运行模式处理规则前保护 /low 和 /runtime。Nginx 备份保留 lowphp.conf，已有 /home/passwd/.default 时直接复用，不再提示密码或覆盖文件。Nginx 继续使用当前最新主线版本 1.31.10。中英文脚本及说明文档同步更新为 v1.75。
 # v1.74 2026-11-24 Nginx 安全更新：中英文脚本的全量/独立安装和 wnmp update nginx 默认版本统一更新为 1.31.10。该版本于 2026-11-23 发布，修复 TLS 1.3 启用 ssl_early_data 时 CPU 过度消耗漏洞（CVE-2026-132779），并修复与 SSL 后端建立连接时可能持续占用 CPU 的问题。稳定分支对应修复版本为 1.30.8，可在升级提示中手动输入。已有用户先执行 wnmp update，再执行 wnmp update nginx，回车接受 1.31.10，完成后使用 nginx -v 核验；仅更新脚本不会自动升级已安装的 Nginx。源码缓存仍使用带版本号文件名，PHP 默认版本、扩展选择及安全源码固定提交保持不变。中英文脚本、README、官网页面及版本元数据统一更新为 v1.74。
 # v1.73 2026-11-19 新增 PHP 8.6.0 正式版的全量/独立安装、组件升级及 PHP/FPM 配置分支，PHP 8.2–8.5 默认版本继续为 8.2.36、8.3.37、8.4.28、8.5.13。PHP 8.6 下的 6 次 Swoole 构建实测全部失败（v6.1.4、v6.2.6 完整/最小配置、v6.3.0-rc1、master 完整/最小配置），菜单标为 php8.6(没有swoole)，跳过 Swoole/liburing，并清理恢复配置中的 Swoole 加载指令。PHP 8.6 使用内置 OPcache。Redis 6.3.0、APCu 5.1.28 同样编译失败，PHP 8.6 改用已实测、固定提交并校验 SHA256 的上游开发快照：Redis 5b60b125aba3、APCu fb2c942552a3；inotify 3.0.1 稳定版通过。隔离 PHP-FPM/FastCGI、APCu 读写和 inotify 监听实测通过。已有用户先执行 wnmp update，再执行 wnmp update php；旧系列切换时输入 8.6.0，已安装 8.6 则可直接回车。依赖 Swoole 的应用请保留 PHP 8.2–8.5。中英文脚本、README、官网页面及版本元数据同步为 v1.73。
@@ -3884,6 +3885,32 @@ wnmp_restore_php_ini_backup() {
   echo "${label} 已恢复原 php.ini：${php_ini_backup}"
 }
 
+wnmp_install_pie() (
+  local prefix="${1:-/usr/local/php}"
+  local downloaded="" installed="" version
+  [[ -x "$prefix/bin/php" ]] || return 1
+  mkdir -p "$WNMPDIR" || return 1
+  downloaded="$(mktemp "$WNMPDIR/pie.phar.download.XXXXXX")" || return 1
+  trap 'rm -f -- "$downloaded" "${downloaded}.part"; [[ -z "$installed" ]] || rm -f -- "$installed"' EXIT
+
+  echo "[pie] 正在重新下载 PIE，不复用已有缓存。"
+  if ! download_with_mirrors "https://github.com/php/pie/releases/latest/download/pie.phar" "$downloaded"; then
+    echo "[pie][ERROR] 下载失败，停止安装，不回退使用旧缓存。" >&2
+    return 1
+  fi
+  # 使用目标 PHP 验证，不读取 php.ini，也不通过环境变量绕过 Box 检查。
+  if ! version="$(env -u BOX_REQUIREMENT_CHECKER "$prefix/bin/php" -n "$downloaded" --version 2>&1)" ||
+     [[ "$version" != *"PHP Installer for Extensions"* ]]; then
+    printf '[pie][ERROR] 下载的 PIE 无法在目标 PHP 下运行：\n%s\n' "$version" >&2
+    return 1
+  fi
+  installed="$(mktemp "$prefix/bin/pie.install.XXXXXX")" || return 1
+  install -m 755 "$downloaded" "$installed" || return 1
+  mv -f -- "$downloaded" "$WNMPDIR/pie.phar" || return 1
+  mv -f -- "$installed" "$prefix/bin/pie" || return 1
+  printf '[pie] %s\n' "$version"
+)
+
 # Stable Redis/APCu releases do not yet build with PHP 8.6. Pin tested upstream snapshots.
 wnmp_install_php86_extensions() (
   local prefix="${1:-/usr/local/php}"
@@ -3998,7 +4025,7 @@ wnmp_secure_php_config() {
       key=key_of($0)
       if (key == "memory_limit" || key == "post_max_size" || key == "upload_max_filesize") next
       if (php85 && key == "fatal_error_backtraces") next
-      if (php86 && key == "extension" && extension_name($0) == "swoole") next
+      if (php86 && (key == "extension" || key == "zend_extension") && extension_name($0) == "swoole") next
       if (php86 && key == "zend_extension" && extension_name($0) == "opcache") next
       print
     }
@@ -4074,6 +4101,8 @@ purge_php() {
   systemctl disable php-fpm 2>/dev/null || true
   rm -f /etc/systemd/system/php-fpm.service
   systemctl daemon-reload || true
+
+  rm -f -- "${WNMPDIR:-/root/sourcewnmp}/pie.phar"
 
   rm -rf /usr/local/php /etc/php* /var/log/php* /var/run/php* \
          /usr/bin/php /usr/bin/phpize /usr/bin/php-config \
@@ -5766,10 +5795,7 @@ EOF
   fi
 
   cd "$WNMPDIR"
-  if [ ! -f "pie.phar" ]; then
-    download_with_mirrors "https://github.com/php/pie/releases/latest/download/pie.phar" "$WNMPDIR/pie.phar"
-  fi
-  cp "$WNMPDIR"/pie.phar /usr/local/php/bin/pie && chmod +x /usr/local/php/bin/pie
+  wnmp_install_pie || return 1
 
   if [[ "$php_version" != 8.6.* ]]; then
     rm -rf swoole-src
@@ -7779,12 +7805,7 @@ fi
 
   cd "$WNMPDIR"
 
-  if [ ! -f "pie.phar" ]; then
-   download_with_mirrors "https://github.com/php/pie/releases/latest/download/pie.phar" "$WNMPDIR/pie.phar"
-   
-  fi
-
-  cp "$WNMPDIR"/pie.phar /usr/local/php/bin/pie && chmod +x /usr/local/php/bin/pie
+  wnmp_install_pie || exit 1
 
 
 if [[ "$php_version" != 8.6.* ]]; then
