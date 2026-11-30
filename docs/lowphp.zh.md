@@ -1,34 +1,56 @@
 # WNMP v1.75 lowphp 部署说明
 
-[English](lowphp.md) · 发布日期：2026-12-01
+[English](lowphp.md) · 首次发布 · 2026-12-01
 
-WNMP 为准备发布的 lowphp 架构提供 PHP 8.6 和 Nginx 接入配置。lowphp 应用需要另行部署并启动；创建虚拟主机不会安装框架或启动应用进程。
+WNMP 为 lowphp 应用提供 PHP 8.6 和 Nginx 接入环境。Nginx 负责 HTTPS、静态文件和请求转发，lowphp 应用通过 Unix socket 提供常驻服务。应用使用自身的启动器部署并启动。
 
-## 安装或更新 PHP
+框架架构见 [LowPHP 介绍](../lowphp的介绍.md)。
 
-以 root 身份执行：
+## 1. 准备环境
+
+使用 WNMP 支持的 Debian 或 Ubuntu 系统，以 root 身份安装。先按照 [WNMP 安装说明](../README.zh.md)准备好 `wnmp` 命令。
+
+完整安装执行：
 
 ```sh
-wnmp update
-wnmp install php
+wnmp install
 ```
 
-选择 `php8.6 (lowphp)`。已有 PHP 环境改用 `wnmp update php`；从旧系列切换时输入完整版本 `8.6.0`，已安装 PHP 8.6 则默认选择 `8.6.0`。完成后执行 `php -v` 检查。
+选择 `php8.6 (lowphp)`，并安装 Nginx。WNMP v1.75 默认提供 PHP 8.6.0 和 Nginx 1.31.10，其他组件按应用需求选择。
 
-PHP 8.6 仍跳过 Swoole/liburing，使用内置 OPcache、固定提交的 Redis/APCu 开发源码及 inotify 稳定版。此次名称变更不改变扩展选择，站点仍可选择 PHP-FPM。
+也可以分别安装组件：
 
-## 新建虚拟主机
+```sh
+wnmp install php
+wnmp install nginx
+```
 
-执行 `wnmp vhost`，输入域名和站点目录后，新增菜单：
+PHP 8.6 使用内置 OPcache、固定提交并校验 SHA256 的 Redis/APCu 开发源码，以及 inotify 稳定版。该 PHP 配置不加载 Swoole。每次安装 PHP 时都会下载并验证 PIE。
+
+## 2. 创建虚拟主机
+
+执行：
+
+```sh
+wnmp vhost
+```
+
+输入域名和站点目录后，选择运行模式：
 
 ```text
 1) PHP-FPM
 2) lowphp
 ```
 
-回车默认 PHP-FPM，输入 `2` 选择 lowphp，然后按原流程处理证书。首次 Nginx 重载前以及证书成功后的 HTTPS 配置都会应用所选模式；证书失败回退 HTTP 时也保持该模式。
+输入 `2` 选择 lowphp，再按提示设置证书；直接回车选择 PHP-FPM。lowphp 站点加载 `lowphp.conf`，PHP-FPM 站点加载 `enable-php.conf`。
 
-以主域名 `api.example.com` 为例，lowphp 模式生成 `/usr/local/nginx/vhost/api.example.com.conf`，自动注入：
+HTTP 和 HTTPS 均使用所选运行模式。证书签发成功后启用 HTTPS，未签发成功时站点保留 HTTP 服务。
+
+同一次输入的多个域名共用第一个域名对应的 socket。自定义站点目录名不会改变 socket 名称，分别创建的站点使用各自独立的上游和 socket。
+
+## 3. Nginx 生成配置
+
+以主域名 `api.example.com` 为例，WNMP 生成 `/usr/local/nginx/vhost/api.example.com.conf`，运行模式接入部分如下：
 
 ```nginx
 upstream wnmp_lowphp_api.example.com {
@@ -38,39 +60,50 @@ upstream wnmp_lowphp_api.example.com {
 
 server {
     listen 80;
+    if ($uri ~* "\.php(?:/|$)") {
+        return 403;
+    }
     server_name api.example.com;
     set $lowphp_upstream wnmp_lowphp_api.example.com;
     root /home/wwwroot/api.example.com;
     index index.html index.php;
-    # 此处省略 WNMP 生成的其他安全、静态文件、日志及可选 SSL 规则。
     location ~* ^/(low|runtime)(/|$) { deny all; }
     include lowphp.conf;
 }
 ```
 
-以上是运行模式接入片段，完整配置由脚本生成。lowphp 站点明确**不加载 `include enable-php.conf;`**；PHP-FPM 站点保留该 include，并将 `/low`、`/runtime` 的禁止访问规则放在其前面。旧的 `location ~* /(low)/` 规则已删除。
+以上片段省略了脚本同时生成的其他安全、日志、静态文件和可选 HTTPS 配置。
 
-共享文件 `/usr/local/nginx/lowphp.conf` 优先处理已有静态文件，其余请求交给 `@lowphp`。PHP 路径也转发给运行时，避免直接暴露 PHP 源码。代理沿用参考 `api.locrdp.cn.conf` 的 HTTP/1.1、keepalive、Host、Authorization、真实 IP、转发协议，以及连接 5 秒、发送和读取 60 秒的超时配置。
+共享文件 `/usr/local/nginx/lowphp.conf` 优先处理已有静态文件，应用请求经 `@lowphp` 转发。该文件对 PHP 路径直接返回 **403**；虚拟主机还会在跳转和 location 处理前进行 PHP 路径检查，覆盖大小写扩展名、PATH_INFO 和 OPTIONS 请求。PHP 请求不会执行、不会转发给应用，也不会作为源码下载。
 
-同一次输入的多个域名共用**第一个域名对应的 socket**，不受自定义站点目录名或第一个域名包含 `www.` 的影响；分别创建的站点使用各自独立的上游和 socket。lowphp 站点跳过公开目录下载模式选项，避免后续步骤重新写入 PHP-FPM 配置；仍可按原流程选择 WebDAV。
+`low` 和 `runtime` 目录由禁止访问规则保护。lowphp 虚拟主机不加载 `enable-php.conf`，不启用公开目录下载模式，可按需选择 WebDAV。
 
-## 启动应用与权限
+代理使用 HTTP/1.1 和 keepalive，转发 Host、Authorization、客户端 IP 和协议信息。连接超时为 5 秒，发送和读取超时为 60 秒。CORS 允许来源及预检响应由应用配置，响应头统一由一处输出。
 
-让 lowphp 应用监听 `/home/lowphp/runtime/socks/api.example.com.sock`。Nginx worker 使用 `www:www`，需要能遍历 socket 的父目录、连接该 socket，并读取站点静态文件。运行时重启后也须重新设置合适的 socket 权限。应用尚未监听时，代理请求会返回 502，已有静态文件仍可访问。
+## 4. 启动应用与设置权限
 
-站点内部目录 `low`、`runtime` 由生成的禁止访问规则保护。脚本不会复制参考站点专属的跨域域名白名单；CORS 响应头及 OPTIONS 请求由应用负责，Nginx 不再附加另一套重复响应头。如果自行改为 Nginx 管理 CORS，请统一由一处输出。
+让 lowphp 应用监听：
 
-## 更新及密码复用
-
-```sh
-wnmp update
-wnmp update nginx
-nginx -t
-nginx -v
+```text
+/home/lowphp/runtime/socks/api.example.com.sock
 ```
 
-Nginx 默认仍为本次核验时最新的主线版本 **1.31.10**。仅更新 WNMP 脚本不会升级 Nginx，也不会自动切换已有站点的运行模式。
+将 `api.example.com` 替换为创建站点时输入的第一个域名；如果第一个域名包含 `www.`，socket 名称也包含该前缀。
 
-只要 `/home/passwd/.default` 文件存在，Nginx 安装/更新及 phpMyAdmin 设置就复用原文件，不再询问明文密码、不覆盖原密码。文件不存在且已安装 phpMyAdmin 时，仍须输入并确认密码，访问用户名继续为 `wnmp`。
+Nginx worker 使用 `www:www`，需要能遍历 socket 的父目录、连接 socket，并读取站点静态文件。应用每次重启后也应设置合适的 socket 权限。
 
-Nginx 备份包含 `lowphp.conf` 及虚拟主机配置，已有 `lowphp.conf` 自定义内容会保留。在旧安装中创建 lowphp 站点时，如缺少共享文件也会自动生成。已有站点需要切换模式时，先备份自定义规则，再执行 `wnmp vhost` 重建并选择运行模式；原配置会保存为带时间戳的 `.bak` 文件。
+应用尚未监听时，代理请求返回 502，已有静态文件仍可访问。业务路由通过常驻运行时处理，直接访问 `.php` URL 返回 403。
+
+## 5. 验收部署
+
+```sh
+php -v
+php --ini
+php -m
+nginx -t
+curl -I http://api.example.com/index.php
+```
+
+请求中使用实际站点域名。确认 PHP 版本为 8.6、配置文件已加载、Redis/APCu/inotify 和内置 OPcache 可用，且 Nginx 配置检查通过。PHP 不应加载 Swoole，`.php` 请求应返回 **403**。
+
+最后分别访问业务路由和静态文件，确认两条路径均正常。业务请求返回 502 时，检查应用进程、socket 路径及权限。
