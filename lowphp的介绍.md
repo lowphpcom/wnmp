@@ -78,6 +78,10 @@ PHP 原生 polling API 用于等待流的就绪事件，Fiber 提供可挂起的
 
 ### 为什么采用 NTS worker
 
+**LowPHP 选用 NTS 的核心依据，是每个 PHP worker 在单线程中执行业务，并通过 Poll/Fiber 调度任务。** 多核处理由多个 PHP worker 进程与独立 Go 服务承担，Nginx 通过 Unix socket 转发业务请求。
+
+Unix socket 描述进程之间的数据交换路径，NTS/ZTS 描述 PHP 内部的线程安全构建方式，两种构建均可配合这种通信方式。LowPHP 将单线程 PHP worker、协作调度与进程级并行组合起来，以 NTS 作为匹配该执行模型的统一运行规格。
+
 PHP polling RFC 涵盖流就绪事件和内部信号处理等用例。[^php-poll-rfc] LowPHP 在 NTS worker 中运行 polling API，将协作调度与多个 PHP 进程、本地 Go 服务结合起来。
 
 | LowPHP 的 NTS 选型 | 实际价值 |

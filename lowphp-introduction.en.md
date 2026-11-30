@@ -78,6 +78,10 @@ Each PHP worker schedules Fibers within one thread, and multiple NTS worker proc
 
 ### Why LowPHP uses NTS workers
 
+**LowPHP selects NTS because each PHP worker executes application code in one thread and schedules tasks through Poll/Fiber.** Multicore processing is distributed across PHP worker processes and independent Go services, while Nginx forwards application requests through a Unix socket.
+
+Unix socket communication defines how the processes exchange data. NTS and ZTS define PHP's internal thread-safety build, and both builds support this communication pattern. LowPHP's single-threaded PHP workers, cooperative scheduling and process-level parallelism establish NTS as the matching runtime baseline.
+
 The PHP polling RFC covers stream readiness and internal signal-handling use cases.[^php-poll-rfc] LowPHP runs the polling API in NTS workers, combining cooperative scheduling with multiple PHP processes and local Go services.
 
 | NTS choice in LowPHP | Practical value |
