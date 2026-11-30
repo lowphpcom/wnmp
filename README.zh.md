@@ -59,7 +59,7 @@ PHP 8.6 安装和更新现显示 `php8.6 (lowphp)`。新建虚拟主机在输入
 
 `/low`、`/runtime` 的目录禁止访问规则放在运行模式处理规则之前。Nginx 备份保留 `lowphp.conf`。只要已有 `/home/passwd/.default`，Nginx 安装/更新及 phpMyAdmin 设置就直接复用，不再询问密码或覆盖文件；没有该文件且安装了 phpMyAdmin 时仍须设置密码。Nginx 继续采用当前最新主线版本 **1.31.10**。
 
-生成配置、socket 权限及升级步骤见 [lowphp 部署说明](docs/lowphp.md#chinese)。WNMP 负责准备 PHP 和 Nginx 接入；lowphp 应用需要另行部署并启动。
+生成配置、socket 权限及升级步骤见 [lowphp 部署说明](docs/lowphp.zh.md)。WNMP 负责准备 PHP 和 Nginx 接入；lowphp 应用需要另行部署并启动。
 
 ## Nginx 安全更新 — WNMP v1.75（2026-12-01）
 
