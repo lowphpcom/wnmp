@@ -53,11 +53,19 @@ WNMP 并不是“把 Nginx + PHP + MariaDB 打成容器”，而是为了在干�
 <pre style="color:#DC2626;">chown -R www:www /home/wwwroot/站点目录</pre>
 <p style="color:#DC2626;">执行前请确认路径无误。必须完成权限组切换，网站才能正常运行。</p>
 
-## Nginx 安全更新 — WNMP v1.74（2026-11-24）
+## lowphp 部署支持 — WNMP v1.75（2026-12-01）
+
+PHP 8.6 安装和更新现显示 `php8.6 (lowphp)`。新建虚拟主机在输入域名和站点目录后，新增 **1）PHP-FPM**（默认）、**2）lowphp** 菜单。PHP-FPM 加载 `enable-php.conf`；lowphp 只加载 `lowphp.conf`，自动生成主域名独立上游，转发到 `/home/lowphp/runtime/socks/<主域名>.sock`。HTTP、证书签发成功的 HTTPS，以及签发失败回退 HTTP 均遵循所选模式。
+
+`/low`、`/runtime` 的目录禁止访问规则放在运行模式处理规则之前。Nginx 备份保留 `lowphp.conf`。只要已有 `/home/passwd/.default`，Nginx 安装/更新及 phpMyAdmin 设置就直接复用，不再询问密码或覆盖文件；没有该文件且安装了 phpMyAdmin 时仍须设置密码。Nginx 继续采用当前最新主线版本 **1.31.10**。
+
+生成配置、socket 权限及升级步骤见 [lowphp 部署说明](docs/lowphp.md#chinese)。WNMP 负责准备 PHP 和 Nginx 接入；lowphp 应用需要另行部署并启动。
+
+## Nginx 安全更新 — WNMP v1.75（2026-12-01）
 
 Nginx 于 **2026-11-23** 发布主线版 **1.31.10** 和稳定版 **1.30.8**，修复 TLS 1.3 启用 `ssl_early_data` 时 CPU 过度消耗漏洞（**CVE-2026-132779**，中危；受影响版本：1.21.4–1.31.9）。1.31.10 还修复与 SSL 后端建立连接时可能持续占用 CPU 的问题。
 
-WNMP v1.74 的中英文脚本，全量安装、独立 Nginx 安装及组件升级均默认使用 **1.31.10**。已有环境请以 root 身份逐条执行：
+WNMP v1.75 的中英文脚本，全量安装、独立 Nginx 安装及组件升级均默认使用 **1.31.10**。已有环境请以 root 身份逐条执行：
 
 ```sh
 wnmp update
@@ -71,7 +79,7 @@ nginx -v
 
 详情参阅 [Nginx 官方更新说明](https://nginx.org/en/CHANGES) 和 [安全公告](https://nginx.org/en/security_advisories.html)。
 
-## PHP 8.6.0 — WNMP v1.74（2026-11-24）
+## PHP 8.6.0 — WNMP v1.75（2026-12-01）
 
 全量安装及 `wnmp install php` 已加入 **PHP 8.6.0 正式版**。已有环境请以 root 身份执行：
 
@@ -83,7 +91,7 @@ php -v
 
 升级提示目标版本时，**从 PHP 8.2–8.5 切换请明确输入 `8.6.0`**；已安装 PHP 8.6 则可直接回车选择 8.6.0。旧系列仍默认升级至各自的安全版本：8.5.13、8.4.28、8.3.37、8.2.36。仅更新 WNMP 脚本不会自动升级 PHP。
 
-**PHP 8.6 不包含 Swoole**，菜单显示 `php8.6(没有swoole)`。实测 6 次未修改源码的构建全部失败：Swoole v6.1.4、v6.2.6 完整与最小配置、v6.3.0-rc1，以及 master 提交 `c3a09d3552cecb8fc5e518b8857ef2432bfb5ea2` 的完整与最小配置。PHP 8.6 分支跳过 Swoole 及 liburing 编译，并清理恢复 php.ini 中有效的 Swoole 加载指令；OPcache 使用 PHP 8.6 内置版本，移除旧的 `zend_extension=opcache` 加载指令。依赖 Swoole 的应用请继续使用 PHP 8.2–8.5。
+**PHP 8.6 不包含 Swoole**，菜单显示 `php8.6 (lowphp)`。实测 6 次未修改源码的构建全部失败：Swoole v6.1.4、v6.2.6 完整与最小配置、v6.3.0-rc1，以及 master 提交 `c3a09d3552cecb8fc5e518b8857ef2432bfb5ea2` 的完整与最小配置。PHP 8.6 分支跳过 Swoole 及 liburing 编译，并清理恢复 php.ini 中有效的 Swoole 加载指令；OPcache 使用 PHP 8.6 内置版本，移除旧的 `zend_extension=opcache` 加载指令。依赖 Swoole 的应用请继续使用 PHP 8.2–8.5。
 
 Redis 6.3.0、APCu 5.1.28 稳定版无法在 PHP 8.6 下编译，因此仅 PHP 8.6 分支使用已实测的上游**开发快照**，固定为 Redis `5b60b125aba347159b0c9c319296fbb3c5ed9214`、APCu `fb2c942552a3f5dab7f4dea4afb5cf0831222c57`，下载后校验 SHA256。这两个快照并非稳定发行版，迁移前请先测试业务兼容性。inotify 继续通过 PIE 安装稳定版 3.0.1。PHP 8.2–8.5 的扩展安装流程不变。
 
@@ -91,9 +99,9 @@ Redis 6.3.0、APCu 5.1.28 稳定版无法在 PHP 8.6 下编译，因此仅 PHP 8
 
 官方发布说明：[PHP 8.6.0](https://www.php.net/releases/8.6/en.php)。
 
-## PHP 安全更新 — WNMP v1.74（2026-11-24）
+## PHP 安全更新 — WNMP v1.75（2026-12-01）
 
-PHP 官方于 2026-11-19 发布安全版本 8.5.13、8.4.28、8.3.37、8.2.36。WNMP v1.74 的全量安装、独立 PHP 安装及 PHP 组件升级默认使用这些补丁版本。
+PHP 官方于 2026-11-19 发布安全版本 8.5.13、8.4.28、8.3.37、8.2.36。WNMP v1.75 的全量安装、独立 PHP 安装及 PHP 组件升级默认使用这些补丁版本。
 
 已有环境请以 root 身份逐条执行以下命令。PHP 升级提示输入版本号时，直接回车接受当前已安装 PHP 系列对应的安全补丁版本。
 
@@ -106,6 +114,8 @@ php -v
 确认 PHP 版本显示为相应系列的 8.5.13、8.4.28、8.3.37 或 8.2.36。**仅更新 WNMP 脚本不会自动升级已安装的 PHP。** 安全修复详情请查阅 [PHP 官方 ChangeLog](https://www.php.net/ChangeLog-8.php)。
 
 ## 更新记录
+
+v1.75 2026-12-01 预备 lowphp 架构部署：PHP 8.6 安装/更新标识改为 php8.6 (lowphp)，新建虚拟主机新增 PHP-FPM/lowphp 菜单，HTTP/HTTPS 均按选择自动注入独立域名 Unix socket 上游及 lowphp.conf，lowphp 站点不加载 enable-php.conf。在运行模式处理规则前保护 /low 和 /runtime。Nginx 备份保留 lowphp.conf，已有 /home/passwd/.default 时直接复用，不再提示密码或覆盖文件。Nginx 继续使用当前最新主线版本 1.31.10。中英文脚本及说明文档同步更新为 v1.75。
 
 v1.74 2026-11-24 Nginx 安全更新：中英文脚本的全量/独立安装和 wnmp update nginx 默认版本统一更新为 1.31.10。该版本于 2026-11-23 发布，修复 TLS 1.3 启用 ssl_early_data 时 CPU 过度消耗漏洞（CVE-2026-132779），并修复与 SSL 后端建立连接时可能持续占用 CPU 的问题。稳定分支对应修复版本为 1.30.8，可在升级提示中手动输入。已有用户先执行 wnmp update，再执行 wnmp update nginx，回车接受 1.31.10，完成后使用 nginx -v 核验；仅更新脚本不会自动升级已安装的 Nginx。源码缓存仍使用带版本号文件名，PHP 默认版本、扩展选择及安全源码固定提交保持不变。中英文脚本、README、官网页面及版本元数据统一更新为 v1.74。
 

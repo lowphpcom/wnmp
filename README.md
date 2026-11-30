@@ -57,11 +57,19 @@ Therefore, WNMP is recommended for use on KVM virtual machines, cloud servers, o
 <pre style="color:#DC2626;">chown -R www:www /home/wwwroot/your-site</pre>
 <p style="color:#DC2626;">Confirm that the path is correct before running the command. The ownership change must be applied for the site to run normally.</p>
 
-## Nginx Security Update — WNMP v1.74 (2026-11-24)
+## lowphp Deployment — WNMP v1.75 (2026-12-01)
+
+PHP 8.6 installation and update now display `php8.6 (lowphp)`. New virtual hosts offer **1) PHP-FPM** (default) and **2) lowphp** after the domain and web-root prompts. PHP-FPM includes `enable-php.conf`; lowphp includes only `lowphp.conf`, creates a named upstream for the primary domain, and forwards requests through `/home/lowphp/runtime/socks/<primary-domain>.sock`. The selection applies to HTTP, successful HTTPS issuance and certificate-failure fallback.
+
+The `/low` and `/runtime` directory-denial rule now precedes runtime handlers. Nginx backups preserve `lowphp.conf`. If `/home/passwd/.default` already exists, Nginx installation/update and phpMyAdmin setup reuse it without prompting for or overwriting the password. A missing file still requires a new password when phpMyAdmin is installed. Nginx remains at the latest published mainline version, **1.31.10**.
+
+See the [lowphp deployment guide](docs/lowphp.md) for the generated configuration, socket permissions and upgrade steps. WNMP prepares PHP and Nginx integration; deploy and start the lowphp application separately.
+
+## Nginx Security Update — WNMP v1.75 (2026-12-01)
 
 Nginx **1.31.10 mainline** and **1.30.8 stable**, released on **2026-11-23**, fix excessive CPU usage in TLS 1.3 when `ssl_early_data` is enabled (**CVE-2026-132779**, medium severity; affected versions: 1.21.4–1.31.9). Nginx 1.31.10 also fixes a separate CPU hogging issue with SSL connections to upstream servers.
 
-The English and Chinese WNMP v1.74 scripts default to **Nginx 1.31.10** for full/standalone installations and component upgrades. Run as root, one command at a time:
+The English and Chinese WNMP v1.75 scripts default to **Nginx 1.31.10** for full/standalone installations and component upgrades. Run as root, one command at a time:
 
 ```sh
 wnmp update
@@ -75,7 +83,7 @@ Source caches retain complete versioned filenames, such as `nginx-1.31.10.tar.gz
 
 See the [official Nginx release notes](https://nginx.org/en/CHANGES) and [security advisory](https://nginx.org/en/security_advisories.html).
 
-## PHP 8.6.0 — WNMP v1.74 (2026-11-24)
+## PHP 8.6.0 — WNMP v1.75 (2026-12-01)
 
 Full installation and `wnmp install php` now offer **PHP 8.6.0 final**. To upgrade an existing installation, run as root:
 
@@ -87,7 +95,7 @@ php -v
 
 At the target-version prompt, **enter `8.6.0` explicitly when switching from PHP 8.2–8.5**. If already using PHP 8.6, pressing Enter selects 8.6.0. Older series keep their own security defaults: 8.5.13, 8.4.28, 8.3.37 and 8.2.36. Updating the WNMP script alone does not upgrade PHP.
 
-**PHP 8.6 is offered without Swoole**, and the menu says `php8.6 (no Swoole)`. Six pristine-source builds failed: Swoole v6.1.4, v6.2.6 with full and minimal options, v6.3.0-rc1, and master commit `c3a09d3552cecb8fc5e518b8857ef2432bfb5ea2` with full and minimal options. WNMP skips Swoole and its liburing build on PHP 8.6, removes active Swoole loading directives from restored php.ini, and uses PHP 8.6's built-in OPcache without an obsolete `zend_extension=opcache` directive. Applications requiring Swoole should stay on PHP 8.2–8.5.
+**PHP 8.6 is offered without Swoole**, and the menu says `php8.6 (lowphp)`. Six pristine-source builds failed: Swoole v6.1.4, v6.2.6 with full and minimal options, v6.3.0-rc1, and master commit `c3a09d3552cecb8fc5e518b8857ef2432bfb5ea2` with full and minimal options. WNMP skips Swoole and its liburing build on PHP 8.6, removes active Swoole loading directives from restored php.ini, and uses PHP 8.6's built-in OPcache without an obsolete `zend_extension=opcache` directive. Applications requiring Swoole should stay on PHP 8.2–8.5.
 
 Redis 6.3.0 and APCu 5.1.28 stable releases did not compile with PHP 8.6. Only the PHP 8.6 branch uses tested upstream **development snapshots**, pinned to Redis `5b60b125aba347159b0c9c319296fbb3c5ed9214` and APCu `fb2c942552a3f5dab7f4dea4afb5cf0831222c57`; downloaded sources are SHA256-verified. These are not stable releases, so test your applications before migrating. inotify 3.0.1 remains a stable PIE installation. PHP 8.2–8.5 extension installation is unchanged.
 
@@ -95,9 +103,9 @@ An isolated build using WNMP's PHP configure options passed on Debian 13/WSL. PH
 
 Official release: [PHP 8.6.0](https://www.php.net/releases/8.6/en.php).
 
-## PHP Security Update — WNMP v1.74 (2026-11-24)
+## PHP Security Update — WNMP v1.75 (2026-12-01)
 
-PHP 8.5.13, 8.4.28, 8.3.37 and 8.2.36 are the security releases published on 2026-11-19. WNMP v1.74 uses these patch versions for full/standalone PHP installations and PHP component upgrades.
+PHP 8.5.13, 8.4.28, 8.3.37 and 8.2.36 are the security releases published on 2026-11-19. WNMP v1.75 uses these patch versions for full/standalone PHP installations and PHP component upgrades.
 
 Existing installations: run the following commands as root, one at a time. At the PHP upgrade prompt, press Enter to accept the security release for your installed PHP series.
 
@@ -110,6 +118,8 @@ php -v
 Verify that PHP reports 8.5.13, 8.4.28, 8.3.37 or 8.2.36 for the corresponding series. **Updating the WNMP script alone does not upgrade an installed PHP.** See the [official PHP ChangeLog](https://www.php.net/ChangeLog-8.php) for the security fixes.
 
 ## Update Log
+
+v1.75 2026-12-01 Prepare lowphp deployment: rename the PHP 8.6 installation/update label to php8.6 (lowphp), add PHP-FPM/lowphp selection to new virtual hosts, and inject per-domain Unix socket upstreams with lowphp.conf instead of enable-php.conf for both HTTP and HTTPS. Protect /low and /runtime before runtime handlers. Preserve lowphp.conf in Nginx backups and reuse an existing /home/passwd/.default without prompting or overwriting it. Nginx remains at the latest published mainline 1.31.10. English/Chinese scripts and documentation are synchronized to v1.75.
 
 v1.74 2026-11-24 Nginx security update: full/standalone installations and wnmp update nginx now default to 1.31.10 in both the English and Chinese scripts. Released on 2026-11-23, 1.31.10 fixes excessive CPU usage in TLS 1.3 with ssl_early_data (CVE-2026-132779) and a separate CPU hogging issue with SSL upstream connections. The fixed stable release is 1.30.8, available by entering it manually at the upgrade prompt. Run wnmp update, then wnmp update nginx; accept 1.31.10 and verify with nginx -v. Updating the script alone does not upgrade an installed Nginx. Versioned source cache filenames, PHP defaults, extension choices and pinned security sources are unchanged. English/Chinese scripts, READMEs, website pages and release metadata are synchronized to v1.74.
 

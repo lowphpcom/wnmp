@@ -3,7 +3,8 @@
 # Copyright (C) 2026 wnmp.org
 # Website: https://wnmp.org
 # License: GNU General Public License v3.0 (GPLv3)
-# Version: 1.74
+# Version: 1.75
+# v1.75 2026-12-01 预备 lowphp 架构部署：PHP 8.6 安装/更新标识改为 php8.6 (lowphp)，新建虚拟主机新增 PHP-FPM/lowphp 菜单，HTTP/HTTPS 均按选择自动注入独立域名 Unix socket 上游及 lowphp.conf，lowphp 站点不加载 enable-php.conf。在运行模式处理规则前保护 /low 和 /runtime。Nginx 备份保留 lowphp.conf，已有 /home/passwd/.default 时直接复用，不再提示密码或覆盖文件。Nginx 继续使用当前最新主线版本 1.31.10。中英文脚本及说明文档同步更新为 v1.75。
 # v1.74 2026-11-24 Nginx 安全更新：中英文脚本的全量/独立安装和 wnmp update nginx 默认版本统一更新为 1.31.10。该版本于 2026-11-23 发布，修复 TLS 1.3 启用 ssl_early_data 时 CPU 过度消耗漏洞（CVE-2026-132779），并修复与 SSL 后端建立连接时可能持续占用 CPU 的问题。稳定分支对应修复版本为 1.30.8，可在升级提示中手动输入。已有用户先执行 wnmp update，再执行 wnmp update nginx，回车接受 1.31.10，完成后使用 nginx -v 核验；仅更新脚本不会自动升级已安装的 Nginx。源码缓存仍使用带版本号文件名，PHP 默认版本、扩展选择及安全源码固定提交保持不变。中英文脚本、README、官网页面及版本元数据统一更新为 v1.74。
 # v1.73 2026-11-19 新增 PHP 8.6.0 正式版的全量/独立安装、组件升级及 PHP/FPM 配置分支，PHP 8.2–8.5 默认版本继续为 8.2.36、8.3.37、8.4.28、8.5.13。PHP 8.6 下的 6 次 Swoole 构建实测全部失败（v6.1.4、v6.2.6 完整/最小配置、v6.3.0-rc1、master 完整/最小配置），菜单标为 php8.6(没有swoole)，跳过 Swoole/liburing，并清理恢复配置中的 Swoole 加载指令。PHP 8.6 使用内置 OPcache。Redis 6.3.0、APCu 5.1.28 同样编译失败，PHP 8.6 改用已实测、固定提交并校验 SHA256 的上游开发快照：Redis 5b60b125aba3、APCu fb2c942552a3；inotify 3.0.1 稳定版通过。隔离 PHP-FPM/FastCGI、APCu 读写和 inotify 监听实测通过。已有用户先执行 wnmp update，再执行 wnmp update php；旧系列切换时输入 8.6.0，已安装 8.6 则可直接回车。依赖 Swoole 的应用请保留 PHP 8.2–8.5。中英文脚本、README、官网页面及版本元数据同步为 v1.73。
 # v1.72 2026-11-19 PHP 安全更新：全量安装、独立 PHP 安装及 wnmp update php 的四个系列默认版本统一更新为 PHP 8.5.13、8.4.28、8.3.37、8.2.36，均为 PHP 官方于 2026-11-19 发布的安全版本。修复包括 PHP-FPM 请求走私（CVE-2026-129289）、PHP-FPM epoll 释放后使用导致的本地提权（CVE-2026-129291），以及时区缓存释放后使用导致的远程代码执行（CVE-2026-129496）；完整修复清单及受影响分支请查阅 PHP 官方 ChangeLog。已有用户请先执行 wnmp update，再执行 wnmp update php，回车接受当前已安装 PHP 系列对应的默认安全补丁版本，完成后使用 php -v 核验。仅更新 WNMP 脚本不会自动升级已安装的 PHP。PHP 支持范围仍为 8.2–8.5。中英文脚本、README、官网版本标识、下载示例及版本元数据同步更新为 v1.72。
@@ -96,7 +97,7 @@ green  " [init] WNMP one-click installer started"
 green  " [init] https://wnmp.org"
 green  " [init] Logs saved to: ${LOGFILE}"
 green  " [init] Start time: $(date '+%F %T')"
-  green  " [init] Version: 1.74"
+  green  " [init] Version: 1.75"
 green  "============================================================"
 echo
 sleep 1
@@ -2537,6 +2538,11 @@ download() {
     return 1
   fi
 
+  if grep -qE '^[[:space:]]*include[[:space:]]+lowphp\.conf;' "$conf_path"; then
+    echo "[download] 保留 lowphp 路由；该站点不启用公开目录模式。"
+    return 0
+  fi
+
   insert_once() {
     local _conf="$1" _line="$2" _tmp
     grep -qE "^[[:space:]]*${_line//\//\\/}[[:space:]]*$" "$_conf" && return 0
@@ -2738,6 +2744,88 @@ vhost_del() {
 
 
 
+# Shared server-level lowphp rules; each vhost supplies its own named upstream.
+wnmp_ensure_lowphp_config() {
+  local nginx_dir="${1:-/usr/local/nginx}"
+  [[ -f "$nginx_dir/lowphp.conf" ]] && return 0
+  mkdir -p "$nginx_dir" || return 1
+  cat <<'EOF' > "$nginx_dir/lowphp.conf"
+# WNMP lowphp: include inside a server after its security location rules.
+# CORS is supplied by the application; do not add a second header set here.
+proxy_http_version 1.1;
+proxy_set_header Connection "";
+proxy_set_header Host $host;
+proxy_set_header Authorization $http_authorization;
+proxy_set_header X-Real-IP $remote_addr;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+proxy_set_header X-Forwarded-Proto $scheme;
+proxy_connect_timeout 5s;
+proxy_send_timeout 60s;
+proxy_read_timeout 60s;
+
+location / {
+    try_files $uri $uri/ @lowphp;
+}
+
+# PHP paths also go to the runtime, never to static source-file serving.
+location ~ [^/]\.php(/|$) {
+    proxy_pass http://$lowphp_upstream;
+}
+
+location @lowphp {
+    proxy_pass http://$lowphp_upstream;
+}
+EOF
+}
+
+wnmp_choose_vhost_runtime() {
+  local choice
+  while :; do
+    echo "请选择站点运行模式：" >&2
+    echo "  1) PHP-FPM" >&2
+    echo "  2) lowphp" >&2
+    read -rp "请选择 [1-2，默认 1]：" choice || return 1
+    case "$choice" in
+      ""|1) printf '%s\n' php-fpm; return 0 ;;
+      2) printf '%s\n' lowphp; return 0 ;;
+      *) echo "[vhost][ERROR] 请输入 1 或 2。" >&2 ;;
+    esac
+  done
+}
+
+# Apply to each freshly generated HTTP/HTTPS template before nginx -t/reload.
+wnmp_vhost_configure_runtime() {
+  local conf="$1" runtime="$2" domain="$3" tmp upstream
+  [[ "$runtime" == lowphp ]] || return 0
+  [[ "$domain" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ && "$domain" != *..* ]] || return 1
+  wnmp_ensure_lowphp_config || return 1
+  upstream="wnmp_lowphp_${domain}"
+  tmp="$(mktemp "${conf}.lowphp.XXXXXX")" || return 1
+  if ! {
+    printf '# WNMP runtime: lowphp\nupstream %s {\n' "$upstream"
+    printf '    server unix:/home/lowphp/runtime/socks/%s.sock;\n' "$domain"
+    printf '    keepalive 32;\n}\n'
+    awk -v upstream="$upstream" '
+      /^[[:space:]]*include[[:space:]]+enable-php\.conf;/ { next }
+      /^[[:space:]]*server_name[[:space:]]/ {
+        print
+        printf "    set $lowphp_upstream %s;\n", upstream
+        next
+      }
+      /^    access_log[[:space:]]+off;[[:space:]]*$/ {
+        print "    include lowphp.conf;"
+      }
+      { print }
+    ' "$conf"
+  } > "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  chmod --reference="$conf" "$tmp" && mv "$tmp" "$conf" || { rm -f "$tmp"; return 1; }
+  echo "[vhost] lowphp socket： /home/lowphp/runtime/socks/${domain}.sock"
+}
+
+
 vhost() {
   is_lan
   if [[ "$IS_LAN" -eq 1 ]]; then
@@ -2787,9 +2875,10 @@ server{
     }
     tcp_nopush on;
     tcp_nodelay on;
+    location ~* ^/(low|runtime)(/|$) { deny all; }
+
     include enable-php.conf;
     
-    location ~* /(low)/                 { deny all; }
     location ~* ^/(upload|uploads)/.*\.php$ { deny all; }
     location ~* .*\.(log|sql|db|back|conf|cli|bak|env)$ { deny all; }
     location ~ /\.                      { deny all; access_log off; log_not_found off; }
@@ -2836,7 +2925,12 @@ EOF
   local d
   for d in "${DOMAINS[@]}"; do
     d="$(echo -n "$d" | tr -d '[:space:]')"
-    [[ -n "$d" ]] && _filtered+=("$d")
+    [[ -n "$d" ]] || continue
+    if [[ ! "$d" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ || "$d" == *..* ]]; then
+      echo "[vhost][ERROR] 无效域名：$d" >&2
+      return 1
+    fi
+    _filtered+=("${d,,}")
   done
   DOMAINS=("${_filtered[@]}")
   [[ ${#DOMAINS[@]} -gt 0 ]] || { echo "[vhost] 未输入有效域名，退出。"; return 1; }
@@ -2855,6 +2949,9 @@ EOF
     return 1
   fi
 
+
+  local vhost_runtime
+  vhost_runtime="$(wnmp_choose_vhost_runtime)" || return 1
 
   local issue_cert="n"
   local ans
@@ -2959,6 +3056,7 @@ EOF
     -e "s/server_name[[:space:]]\+example;/${server_name_line//\//\\/}/" \
     -e "s#/home/wwwroot/default#${site_root}#g" \
     > "$conf"
+  wnmp_vhost_configure_runtime "$conf" "$vhost_runtime" "$primary" || return 1
 
   mkdir -p "$site_root/.well-known/acme-challenge"
   chown -R "$owner" "$site_root"
@@ -3081,6 +3179,8 @@ server{
     }
     tcp_nopush on;
     tcp_nodelay on;
+    location ~* ^/(low|runtime)(/|$) { deny all; }
+
     include enable-php.conf;
 
     ssl_certificate     /usr/local/nginx/ssl/default/cert.pem;
@@ -3097,7 +3197,6 @@ server{
     #add_header QUIC-Status $http3 always;
    
 
-    location ~* /(low)/                 { deny all; }
     location ~* ^/(upload|uploads)/.*\.php$ { deny all; }
     location ~* .*\.(log|sql|db|back|conf|cli|bak|env)$ { deny all; }
     location ~ /\.                      { deny all; access_log off; log_not_found off; }
@@ -3120,7 +3219,8 @@ EOF
     echo "$tmpl" | sed \
     -e "s/server_name[[:space:]]\+example;/${server_name_line//\//\\/}/" \
     -e "s#/home/wwwroot/default#${site_root}#g" \
-    > "$conf"  
+    > "$conf"
+      wnmp_vhost_configure_runtime "$conf" "$vhost_runtime" "$primary" || return 1
  
       update_ssl_paths_single_dir "$conf" "$ssl_dir"
     else
@@ -3156,7 +3256,9 @@ EOF
   fi
 
   if [[ "$cert_success" -eq 1 ]]; then
-    download "$primary"
+    if [[ "$vhost_runtime" == php-fpm ]]; then
+      download "$primary"
+    fi
     webdav "$primary"
   else
     echo "[vhost][INFO] 跳过 webdav（因未开启/未成功签发证书）。"
@@ -3697,6 +3799,7 @@ backup_nginx_config() {
   mkdir -p "$backup_dir"
 
   [ -f "$conf" ] && cp -a "$conf" "$backup_dir/nginx.conf"
+  [ ! -f "$nginx_dir/lowphp.conf" ] || cp -a "$nginx_dir/lowphp.conf" "$backup_dir/lowphp.conf"
   [ -d "$vhost" ] && cp -a "$vhost" "$backup_dir/vhost"
   [ -d "$rewrite" ] && cp -a "$rewrite" "$backup_dir/rewrite"
   [ -d "$ssl" ] && cp -a "$ssl" "$backup_dir/ssl"
@@ -3759,6 +3862,7 @@ wnmp_restore_nginx_backup() {
   [ -n "$backup_dir" ] && [ -d "$backup_dir" ] || return 0
 
   [ -f "${backup_dir}/nginx.conf" ] && cp -a "${backup_dir}/nginx.conf" /usr/local/nginx/nginx.conf
+  [ ! -f "${backup_dir}/lowphp.conf" ] || cp -a "${backup_dir}/lowphp.conf" /usr/local/nginx/lowphp.conf
   for backup_item in vhost rewrite ssl; do
     if [ -d "${backup_dir}/${backup_item}" ]; then
       rm -rf "/usr/local/nginx/${backup_item}"
@@ -4562,10 +4666,15 @@ wnmp_prompt_mysql_password() {
 }
 
 wnmp_prompt_phpmyadmin_password() {
+  if [[ -f /home/passwd/.default ]]; then
+    echo "[nginx] 复用已有 /home/passwd/.default。"
+    return 0
+  fi
+
   local pass1 pass2
 
   while :; do
-    read -rsp "请设置 phpmyadmin 访问密码: " pass1
+    read -rsp "请设置 phpmyadmin 访问密码: " pass1 || return 1
     echo
 
     if [ -z "$pass1" ]; then
@@ -4583,7 +4692,7 @@ wnmp_prompt_phpmyadmin_password() {
       continue
     fi
 
-    read -rsp "请再次输入密码确认: " pass2
+    read -rsp "请再次输入密码确认: " pass2 || return 1
     echo
 
     if [ "$pass1" != "$pass2" ]; then
@@ -4597,6 +4706,11 @@ wnmp_prompt_phpmyadmin_password() {
 }
 
 wnmp_ensure_nginx_auth_password() {
+  if [[ -f /home/passwd/.default ]]; then
+    echo "[nginx] 复用已有 /home/passwd/.default。"
+    return 0
+  fi
+
   if ! wnmp_phpmyadmin_pass_configured; then
     echo "[nginx] 未检测到有效的 phpmyadmin 访问密码，请先设置后再继续。"
     wnmp_prompt_phpmyadmin_password || return 1
@@ -5391,6 +5505,7 @@ wnmp_update_nginx() {
     return 1
   fi
   wnmp_restore_nginx_backup "$(wnmp_resolve_nginx_backup)" "[update]"
+  wnmp_ensure_lowphp_config || return 1
   strip /usr/local/nginx/sbin/nginx || true
   systemctl daemon-reload || true
   systemctl restart nginx 2>/dev/null || /usr/local/nginx/sbin/nginx
@@ -5421,7 +5536,7 @@ wnmp_update_php() {
 
   php_version="$(wnmp_read_update_version "PHP" "$default_php_version")" || return 1
   if [[ "$php_version" == 8.6.* ]]; then
-    echo "[update][WARN] PHP 8.6 没有 Swoole；Redis/APCu 使用已实测的开发快照，恢复配置时禁用 Swoole 加载指令。"
+    echo "[update] PHP 8.6 (lowphp)，跳过 Swoole；Redis/APCu 使用已实测的开发快照，恢复配置时禁用 Swoole 加载指令。"
   fi
 
   local php_tar="php-${php_version}.tar.gz"
@@ -7303,14 +7418,14 @@ phpmyadmin_install='n'
 # 安装范围由交互菜单或 `wnmp install <组件>` 设置。
 if [[ "$WNMP_INSTALL_COMPONENT" == "all" || "$WNMP_INSTALL_COMPONENT" == "php" ]]; then
   echo "请选择PHP版本:"
-  select phpselcect in "不安装php" "php8.2" "php8.3" "php8.4" "php8.5" "php8.6(没有swoole)" ; do
+  select phpselcect in "不安装php" "php8.2" "php8.3" "php8.4" "php8.5" "php8.6 (lowphp)" ; do
     case $phpselcect in
       "不安装php") php_version='0'; break ;;
       "php8.2") php_version='8.2.36'; break ;;
       "php8.3") php_version='8.3.37'; break ;;
       "php8.4") php_version='8.4.28'; break ;;
       "php8.5") php_version='8.5.13'; break ;;
-      "php8.6(没有swoole)") php_version='8.6.0'; break ;;
+      "php8.6 (lowphp)") php_version='8.6.0'; break ;;
       *) echo "无效选项 $REPLY";;
     esac
   done
@@ -8853,6 +8968,7 @@ EOF
 fi
 
     wnmp_restore_nginx_backup "$(wnmp_resolve_nginx_backup)" "[install]"
+    wnmp_ensure_lowphp_config || exit 1
 
     systemctl daemon-reload
     systemctl enable nginx

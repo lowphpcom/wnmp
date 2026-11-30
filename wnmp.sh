@@ -3,7 +3,8 @@
 # Copyright (C) 2026 wnmp.org
 # Website: https://wnmp.org
 # License: GNU General Public License v3.0 (GPLv3)
-# Version: 1.74
+# Version: 1.75
+# v1.75 2026-12-01 Prepare lowphp deployment: rename the PHP 8.6 installation/update label to php8.6 (lowphp), add PHP-FPM/lowphp selection to new virtual hosts, and inject per-domain Unix socket upstreams with lowphp.conf instead of enable-php.conf for both HTTP and HTTPS. Protect /low and /runtime before runtime handlers. Preserve lowphp.conf in Nginx backups and reuse an existing /home/passwd/.default without prompting or overwriting it. Nginx remains at the latest published mainline 1.31.10. English/Chinese scripts and documentation are synchronized to v1.75.
 # v1.74 2026-11-24 Nginx security update: full/standalone installations and wnmp update nginx now default to 1.31.10 in both the English and Chinese scripts. Released on 2026-11-23, 1.31.10 fixes excessive CPU usage in TLS 1.3 with ssl_early_data (CVE-2026-132779) and a separate CPU hogging issue with SSL upstream connections. The fixed stable release is 1.30.8, available by entering it manually at the upgrade prompt. Run wnmp update, then wnmp update nginx; accept 1.31.10 and verify with nginx -v. Updating the script alone does not upgrade an installed Nginx. Versioned source cache filenames, PHP defaults, extension choices and pinned security sources are unchanged. English/Chinese scripts, READMEs, website pages and release metadata are synchronized to v1.74.
 # v1.73 2026-11-19 Added PHP 8.6.0 final to full/standalone installation, component upgrades and PHP/FPM configuration. PHP 8.2–8.5 defaults remain 8.2.36, 8.3.37, 8.4.28 and 8.5.13. All six PHP 8.6 Swoole builds tested (v6.1.4, v6.2.6 full/minimal, v6.3.0-rc1, and master full/minimal) failed, so its menu reads php8.6 (no Swoole), skips Swoole/liburing and removes restored Swoole loading directives. PHP 8.6 uses built-in OPcache. Redis 6.3.0 and APCu 5.1.28 also failed to compile; PHP 8.6 instead builds tested, SHA256-verified upstream development snapshots pinned to Redis 5b60b125aba3 and APCu fb2c942552a3. Stable inotify 3.0.1 passed. Isolated PHP-FPM/FastCGI, APCu read/write and inotify watch tests passed. Run wnmp update, then wnmp update php; enter 8.6.0 to switch an older series, or press Enter if already on 8.6. Applications requiring Swoole should stay on PHP 8.2–8.5. English/Chinese scripts, READMEs, website pages and release metadata are synchronized to v1.73.
 # v1.72 2026-11-19 PHP security update: changed the PHP defaults for full installations, standalone PHP installations and wnmp update php to 8.5.13, 8.4.28, 8.3.37 and 8.2.36, released by PHP on 2026-11-19. Fixes include PHP-FPM request smuggling (CVE-2026-129289), PHP-FPM epoll use-after-free/local privilege escalation (CVE-2026-129291), and timezone-cache use-after-free/remote code execution (CVE-2026-129496); consult the official PHP ChangeLog for all fixes and affected branches. Existing users should run wnmp update, then wnmp update php, accept the default patch release for their installed PHP series, and verify with php -v. Updating the WNMP script alone does not upgrade an installed PHP. PHP remains limited to series 8.2–8.5. Synchronized English/Chinese scripts, READMEs, website version badges, download examples and release metadata to v1.72.
@@ -96,7 +97,7 @@ green  " [init] WNMP one-click installer started"
 green  " [init] https://wnmp.org"
 green  " [init] Logs saved to: ${LOGFILE}"
 green  " [init] Start time: $(date '+%F %T')"
-  green  " [init] Version: 1.74"
+  green  " [init] Version: 1.75"
 green  "============================================================"
 echo
 sleep 1
@@ -2673,6 +2674,11 @@ download() {
     return 1
   fi
 
+  if grep -qE '^[[:space:]]*include[[:space:]]+lowphp\.conf;' "$conf_path"; then
+    echo "[download] lowphp routing retained; public-directory mode is unavailable for this site."
+    return 0
+  fi
+
   insert_once() {
     local _conf="$1" _line="$2" _tmp
     grep -qE "^[[:space:]]*${_line//\//\\/}[[:space:]]*$" "$_conf" && return 0
@@ -2873,6 +2879,88 @@ vhost_del() {
 
 
 
+# Shared server-level lowphp rules; each vhost supplies its own named upstream.
+wnmp_ensure_lowphp_config() {
+  local nginx_dir="${1:-/usr/local/nginx}"
+  [[ -f "$nginx_dir/lowphp.conf" ]] && return 0
+  mkdir -p "$nginx_dir" || return 1
+  cat <<'EOF' > "$nginx_dir/lowphp.conf"
+# WNMP lowphp: include inside a server after its security location rules.
+# CORS is supplied by the application; do not add a second header set here.
+proxy_http_version 1.1;
+proxy_set_header Connection "";
+proxy_set_header Host $host;
+proxy_set_header Authorization $http_authorization;
+proxy_set_header X-Real-IP $remote_addr;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+proxy_set_header X-Forwarded-Proto $scheme;
+proxy_connect_timeout 5s;
+proxy_send_timeout 60s;
+proxy_read_timeout 60s;
+
+location / {
+    try_files $uri $uri/ @lowphp;
+}
+
+# PHP paths also go to the runtime, never to static source-file serving.
+location ~ [^/]\.php(/|$) {
+    proxy_pass http://$lowphp_upstream;
+}
+
+location @lowphp {
+    proxy_pass http://$lowphp_upstream;
+}
+EOF
+}
+
+wnmp_choose_vhost_runtime() {
+  local choice
+  while :; do
+    echo "Select the site runtime:" >&2
+    echo "  1) PHP-FPM" >&2
+    echo "  2) lowphp" >&2
+    read -rp "Select [1-2, default 1]: " choice || return 1
+    case "$choice" in
+      ""|1) printf '%s\n' php-fpm; return 0 ;;
+      2) printf '%s\n' lowphp; return 0 ;;
+      *) echo "[vhost][ERROR] Select 1 or 2." >&2 ;;
+    esac
+  done
+}
+
+# Apply to each freshly generated HTTP/HTTPS template before nginx -t/reload.
+wnmp_vhost_configure_runtime() {
+  local conf="$1" runtime="$2" domain="$3" tmp upstream
+  [[ "$runtime" == lowphp ]] || return 0
+  [[ "$domain" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ && "$domain" != *..* ]] || return 1
+  wnmp_ensure_lowphp_config || return 1
+  upstream="wnmp_lowphp_${domain}"
+  tmp="$(mktemp "${conf}.lowphp.XXXXXX")" || return 1
+  if ! {
+    printf '# WNMP runtime: lowphp\nupstream %s {\n' "$upstream"
+    printf '    server unix:/home/lowphp/runtime/socks/%s.sock;\n' "$domain"
+    printf '    keepalive 32;\n}\n'
+    awk -v upstream="$upstream" '
+      /^[[:space:]]*include[[:space:]]+enable-php\.conf;/ { next }
+      /^[[:space:]]*server_name[[:space:]]/ {
+        print
+        printf "    set $lowphp_upstream %s;\n", upstream
+        next
+      }
+      /^    access_log[[:space:]]+off;[[:space:]]*$/ {
+        print "    include lowphp.conf;"
+      }
+      { print }
+    ' "$conf"
+  } > "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  chmod --reference="$conf" "$tmp" && mv "$tmp" "$conf" || { rm -f "$tmp"; return 1; }
+  echo "[vhost] lowphp socket: /home/lowphp/runtime/socks/${domain}.sock"
+}
+
+
 vhost() {
   is_lan
   if [[ "$IS_LAN" -eq 1 ]]; then
@@ -2922,9 +3010,10 @@ server{
     }
     tcp_nopush on;
     tcp_nodelay on;
+    location ~* ^/(low|runtime)(/|$) { deny all; }
+
     include enable-php.conf;
     
-    location ~* /(low)/                 { deny all; }
     location ~* ^/(upload|uploads)/.*\.php$ { deny all; }
     location ~* .*\.(log|sql|db|back|conf|cli|bak|env)$ { deny all; }
     location ~ /\.                      { deny all; access_log off; log_not_found off; }
@@ -2971,7 +3060,12 @@ EOF
   local d
   for d in "${DOMAINS[@]}"; do
     d="$(echo -n "$d" | tr -d '[:space:]')"
-    [[ -n "$d" ]] && _filtered+=("$d")
+    [[ -n "$d" ]] || continue
+    if [[ ! "$d" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ || "$d" == *..* ]]; then
+      echo "[vhost][ERROR] Invalid domain: $d" >&2
+      return 1
+    fi
+    _filtered+=("${d,,}")
   done
   DOMAINS=("${_filtered[@]}")
   [[ ${#DOMAINS[@]} -gt 0 ]] || { echo "[vhost] No valid domain name entered. Exiting."; return 1; }
@@ -2990,6 +3084,9 @@ EOF
     return 1
   fi
 
+
+  local vhost_runtime
+  vhost_runtime="$(wnmp_choose_vhost_runtime)" || return 1
 
   local issue_cert="n"
   local ans
@@ -3094,6 +3191,7 @@ EOF
     -e "s/server_name[[:space:]]\+example;/${server_name_line//\//\\/}/" \
     -e "s#/home/wwwroot/default#${site_root}#g" \
     > "$conf"
+  wnmp_vhost_configure_runtime "$conf" "$vhost_runtime" "$primary" || return 1
 
   mkdir -p "$site_root/.well-known/acme-challenge"
   chown -R "$owner" "$site_root"
@@ -3234,6 +3332,8 @@ server{
     }
     tcp_nopush on;
     tcp_nodelay on;
+    location ~* ^/(low|runtime)(/|$) { deny all; }
+
     include enable-php.conf;
 
     ssl_certificate     /usr/local/nginx/ssl/default/cert.pem;
@@ -3250,7 +3350,6 @@ server{
     #add_header QUIC-Status $http3 always;
    
 
-    location ~* /(low)/                 { deny all; }
     location ~* ^/(upload|uploads)/.*\.php$ { deny all; }
     location ~* .*\.(log|sql|db|back|conf|cli|bak|env)$ { deny all; }
     location ~ /\.                      { deny all; access_log off; log_not_found off; }
@@ -3273,7 +3372,8 @@ EOF
     echo "$tmpl" | sed \
     -e "s/server_name[[:space:]]\+example;/${server_name_line//\//\\/}/" \
     -e "s#/home/wwwroot/default#${site_root}#g" \
-    > "$conf"  
+    > "$conf"
+      wnmp_vhost_configure_runtime "$conf" "$vhost_runtime" "$primary" || return 1
  
       update_ssl_paths_single_dir "$conf" "$ssl_dir"
     else
@@ -3309,7 +3409,9 @@ EOF
   fi
 
   if [[ "$cert_success" -eq 1 ]]; then
-    download "$primary"
+    if [[ "$vhost_runtime" == php-fpm ]]; then
+      download "$primary"
+    fi
     webdav "$primary"
   else
     echo "[vhost][INFO] Skip WebDAV (due to certificate not enabled/not successfully issued)."
@@ -3850,6 +3952,7 @@ backup_nginx_config() {
   mkdir -p "$backup_dir"
 
   [ -f "$conf" ] && cp -a "$conf" "$backup_dir/nginx.conf"
+  [ ! -f "$nginx_dir/lowphp.conf" ] || cp -a "$nginx_dir/lowphp.conf" "$backup_dir/lowphp.conf"
   [ -d "$vhost" ] && cp -a "$vhost" "$backup_dir/vhost"
   [ -d "$rewrite" ] && cp -a "$rewrite" "$backup_dir/rewrite"
   [ -d "$ssl" ] && cp -a "$ssl" "$backup_dir/ssl"
@@ -3912,6 +4015,7 @@ wnmp_restore_nginx_backup() {
   [ -n "$backup_dir" ] && [ -d "$backup_dir" ] || return 0
 
   [ -f "${backup_dir}/nginx.conf" ] && cp -a "${backup_dir}/nginx.conf" /usr/local/nginx/nginx.conf
+  [ ! -f "${backup_dir}/lowphp.conf" ] || cp -a "${backup_dir}/lowphp.conf" /usr/local/nginx/lowphp.conf
   for backup_item in vhost rewrite ssl; do
     if [ -d "${backup_dir}/${backup_item}" ]; then
       rm -rf "/usr/local/nginx/${backup_item}"
@@ -4715,10 +4819,15 @@ wnmp_prompt_mysql_password() {
 }
 
 wnmp_prompt_phpmyadmin_password() {
+  if [[ -f /home/passwd/.default ]]; then
+    echo "[nginx] Reusing /home/passwd/.default."
+    return 0
+  fi
+
   local pass1 pass2
 
   while :; do
-    read -rsp "Please set the phpMyAdmin access password: " pass1
+    read -rsp "Please set the phpMyAdmin access password: " pass1 || return 1
     echo
 
     if [ -z "$pass1" ]; then
@@ -4736,7 +4845,7 @@ wnmp_prompt_phpmyadmin_password() {
       continue
     fi
 
-    read -rsp "Please confirm the password: " pass2
+    read -rsp "Please confirm the password: " pass2 || return 1
     echo
 
     if [ "$pass1" != "$pass2" ]; then
@@ -4750,6 +4859,11 @@ wnmp_prompt_phpmyadmin_password() {
 }
 
 wnmp_ensure_nginx_auth_password() {
+  if [[ -f /home/passwd/.default ]]; then
+    echo "[nginx] Reusing /home/passwd/.default."
+    return 0
+  fi
+
   if ! wnmp_phpmyadmin_pass_configured; then
     echo "[nginx] No valid phpMyAdmin access password detected. Please set one before continuing."
     wnmp_prompt_phpmyadmin_password || return 1
@@ -5548,6 +5662,7 @@ wnmp_update_nginx() {
     return 1
   fi
   wnmp_restore_nginx_backup "$(wnmp_resolve_nginx_backup)" "[update]"
+  wnmp_ensure_lowphp_config || return 1
   strip /usr/local/nginx/sbin/nginx || true
   systemctl daemon-reload || true
   systemctl restart nginx 2>/dev/null || /usr/local/nginx/sbin/nginx
@@ -5578,7 +5693,7 @@ wnmp_update_php() {
 
   php_version="$(wnmp_read_update_version "PHP" "$default_php_version")" || return 1
   if [[ "$php_version" == 8.6.* ]]; then
-    echo "[update][WARN] PHP 8.6 has no Swoole. Redis/APCu use tested development snapshots. Restored Swoole loading directives will be disabled."
+    echo "[update] PHP 8.6 (lowphp). Swoole is skipped. Redis/APCu use tested development snapshots. Restored Swoole loading directives will be disabled."
   fi
 
   local php_tar="php-${php_version}.tar.gz"
@@ -7465,14 +7580,14 @@ phpmyadmin_install='n'
 # Component mode is selected by the interactive submenu or `wnmp install <component>`.
 if [[ "$WNMP_INSTALL_COMPONENT" == "all" || "$WNMP_INSTALL_COMPONENT" == "php" ]]; then
   echo "Please select a PHP version.:"
-  select phpselcect in "Do not install PHP" "php8.2" "php8.3" "php8.4" "php8.5" "php8.6 (no Swoole)" ; do
+  select phpselcect in "Do not install PHP" "php8.2" "php8.3" "php8.4" "php8.5" "php8.6 (lowphp)" ; do
     case $phpselcect in
       "Do not install PHP") php_version='0'; break ;;
       "php8.2") php_version='8.2.36'; break ;;
       "php8.3") php_version='8.3.37'; break ;;
       "php8.4") php_version='8.4.28'; break ;;
       "php8.5") php_version='8.5.13'; break ;;
-      "php8.6 (no Swoole)") php_version='8.6.0'; break ;;
+      "php8.6 (lowphp)") php_version='8.6.0'; break ;;
       *) echo "Invalid option $REPLY";;
     esac
   done
@@ -9013,6 +9128,7 @@ EOF
 fi
 
     wnmp_restore_nginx_backup "$(wnmp_resolve_nginx_backup)" "[install]"
+    wnmp_ensure_lowphp_config || exit 1
 
     systemctl daemon-reload
     systemctl enable nginx
