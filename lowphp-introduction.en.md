@@ -1,106 +1,116 @@
 # Introduction to LowPHP
 
-> A resident application framework for PHP 8.6, bringing PHP application development, native coroutine scheduling, and Go tools together.
+> Familiar PHP application development, backed by a resident runtime, native coroutine scheduling and local Go tools.
 
 [中文版](lowphp的介绍.md) · Updated 2026-12-01
 
-## 1. What is LowPHP?
+LowPHP is a PHP application framework and resident runtime for Linux. Its architecture combines **PHP 8.6 NTS CLI + Io\Poll + Fiber + multiple worker processes + a local Go Core**. It integrates controllers, database access, templates, uploads and Server-Sent Events (SSE).
 
-LowPHP is a PHP application framework and resident runtime for Linux. It integrates HTTP services, coroutine scheduling, a database model, templates, upload processing, and Server-Sent Events (SSE).
+Its main design principle is to **give everyday application development essentially the same controller/Model/template workflow as traditional PHP-FPM applications, with separate ownership of runtime internals**. PHP expresses application logic; the framework manages cooperative waiting and request lifecycles; multiple workers provide process-level parallelism; Go provides local tools and runtime management.
 
-Its architecture combines **PHP 8.6 NTS CLI + Io\Poll + Fiber + multiple worker processes + a local Go Core**. PHP handles routing, application logic, data access, and page rendering. Go manages site runtimes and provides file services and tools for standalone computational work.
+## 1. Application developers keep a familiar workflow
 
-This design combines familiar PHP development with resident execution, cooperative I/O, real-time events, and cross-language collaboration. It suits API services, administration systems, account portals, and real-time business applications.
+For ordinary application work, developers write controllers, validate input, query a Model, render templates and return JSON. The coding style is close to a conventional PHP-FPM application built with a framework. Developers do not need to understand the event loop, Fiber implementation, worker supervision or Unix socket protocol to build these features.
 
-## 2. A modern baseline and focused design
+A controller method can keep a familiar query-and-response flow. Here, `$id` is an already validated application identifier:
 
-LowPHP starts with PHP 8.6's native capabilities and builds its event loop, request lifecycle, and application interfaces around one consistent environment.
+```php
+$user = $this->M()
+    ->table('user')
+    ->where('id=:id AND status=?')
+    ->bind(['id' => $id, 1])
+    ->find();
 
-A clearly defined baseline keeps architecture, deployment, and validation focused:
+echo enjson($user);
+```
 
-- **PHP 8.6 NTS CLI** establishes a consistent language version and execution model.
-- **Native Poll and Fiber** provide the foundation for event waiting, scheduling, and coroutine lifecycles.
-- **Local PHP database access** uses native PDO prepared statements and connection reuse.
-- **Local Go tools** handle file, image, and document operations according to their requirements.
-- **APCu template caching** stores compiled code with site-specific expiry settings.
-- **Stable application interfaces** connect controllers, the Model, templates, and tools through consistent conventions.
+Concurrency is an optional application tool, not a prerequisite for writing every endpoint. Routine CRUD does not require calls to `Fiber::suspend()`, socket polling or RPC message construction. Application code uses the framework's documented APIs and approved components; the runtime team owns how those APIs wait, resume and clean up.
 
-PHP expresses application logic, Poll/Fiber manages waiting, worker processes use multiple CPU cores, and Go executes standalone tools. Each layer has a clear purpose and a direct calling path.
+This familiarity describes the development workflow. Compatibility with an existing library still depends on its I/O behavior and its handling of state in a resident process.
 
-## 3. Architecture and request flow
+## 2. Separate engineering tracks, with clear contracts
+
+LowPHP separates application development, framework/runtime engineering and deployment operations into distinct responsibility tracks. Teams can divide these roles among specialists, even when a small team assigns several roles to one person.
+
+| Track | Owns | Working interface |
+| --- | --- | --- |
+| Application development | Routes, controllers, validation, authorization, queries, templates and business rules | Framework APIs, reusable services and application tests |
+| Framework and runtime engineering | Poll/Fiber scheduling, request context, connection ownership, cancellation, worker lifecycle and Go RPC | Stable application interfaces and component contracts |
+| Deployment and operations | Nginx, processes, socket permissions, CPU/memory budgets, monitoring and releases | Configuration, service controls and operational metrics |
+
+Application developers should not need to redesign the scheduler when adding an endpoint. Runtime engineers should not need to rewrite business rules when changing an I/O implementation. Operations should be able to size and observe the service through explicit process and resource boundaries.
+
+The application-facing contract remains small: use request-scoped data correctly, use supported I/O interfaces, keep transactions focused and send long-running work through the team's designated job interface. The underlying implementation belongs to the appropriate engineering track.
+
+## 3. Architecture and execution paths
 
 ```mermaid
 flowchart TD
-    Client[Browser or API client] --> Nginx[Nginx: HTTPS, static files, proxy]
-    Nginx -->|HTTP over Unix socket| Workers[Resident PHP 8.6 NTS workers]
-    Manager[Go launcher and site manager] -.manages.-> Runtime[PHP site supervisor]
-    Runtime -.forks, reloads, reaps.-> Workers
-    Workers --> Loop[Io Poll and Fiber scheduler]
-    Loop --> App[Controllers, Model, templates, application]
-    App -->|Synchronous PDO and native prepares| MySQL[(MySQL / MariaDB)]
-    App -->|Cooperative network I/O| Redis[(Redis / PubSub)]
-    App -->|Unix socket RPC| Core[Go Core tools]
-    Core --> Tools[Files, images, HTML sanitization, documents]
-    App -->|Event stream| SSE[SSE clients]
+    Client[Browser or API client] <-->|HTTPS and SSE| Nginx[Nginx]
+    Nginx <-->|HTTP over Unix socket| Workers[PHP 8.6 NTS workers]
+    Manager[Go launcher and site manager] -.manages.-> Supervisor[PHP site supervisor]
+    Supervisor -.starts and supervises.-> Workers
+    Workers --> Scheduler[Io Poll and Fiber scheduler]
+    Scheduler --> App[Controllers, Model, templates]
+    App -->|Synchronous PDO| Database[(MySQL / MariaDB)]
+    App <-->|Cooperative I/O and PubSub| Redis[(Redis)]
+    App <-->|Unix socket RPC| Core[Go Core]
+    Core --> Tools[Files, images, HTML and document tools]
 ```
 
-| Layer | Responsibility |
+Requests enter the PHP HTTP service directly through Nginx. Database work follows **PHP → PDO → database**. Tool work follows **PHP → Unix socket RPC → Go Core**. Go does not sit between PHP and every SQL query.
+
+| Layer | Purpose |
 | --- | --- |
-| Nginx | HTTPS, public static resources, reverse proxying, and protection of internal directories |
-| Go launcher and manager | Site discovery, runtime startup, reloads, and file ownership management |
-| PHP site supervisor | Worker creation, supervision, shutdown, and reloads |
-| PHP worker | HTTP requests, application logic, Model queries, templates, and coroutine scheduling |
-| Go Core | File operations, upload conversion, HTML sanitization, and document tools |
-| MySQL / MariaDB | Application data, native prepared statements, and transactions |
-| Redis | Caching, Pub/Sub, and real-time message distribution |
+| Nginx | HTTPS, public static resources, reverse proxying and internal-directory protection |
+| Go launcher and PHP supervisor | Site startup, worker supervision, reloads and shutdown |
+| PHP workers | Requests, application code, database access, templates and cooperative scheduling |
+| Go Core | Local file services and independently executable tool tasks |
+| Database and Redis | Persistent data, caching and message distribution |
 
-Nginx sends dynamic requests directly to the PHP HTTP service over a Unix socket. Database queries follow PHP → PDO → MySQL. Tool calls follow PHP → Unix socket RPC → Go Core. Each task uses the execution path suited to its role.
+This division assigns different execution mechanisms to different tasks: processes use multiple cores, coroutines overlap supported waits, and Go handles selected tools outside the PHP worker.
 
-## 4. PHP 8.6 and the NTS execution model
+## 4. Native PHP capabilities beneath ordinary application code
 
-### Native event waiting and coroutine scheduling
+PHP's native polling API waits for stream readiness, while Fibers provide suspendable call stacks. LowPHP uses these building blocks to organize scheduling, deadlines, cancellation and Channels.[^php-io][^php-fibers]
 
-PHP 8.6 provides the **Io\Poll** API for I/O event multiplexing. LowPHP uses it to wait for network readiness and resume the appropriate Fiber.
+Each PHP worker schedules Fibers within one thread. Multiple NTS worker processes provide multicore execution. A Fiber does not turn a blocking operation into asynchronous I/O by itself; an operation must participate in the runtime's scheduling contract to yield while waiting.
 
-Poll supplies readiness events, Fiber supplies suspendable call stacks, and LowPHP organizes task queues, timed waits, deadlines, cancellation, and Channels above them. Process signals enter the runtime through pcntl and a wakeup mechanism.
+### Why LowPHP uses NTS workers
 
-The division is straightforward: **Poll tracks readiness, Fiber preserves execution state, and LowPHP schedules the continuation.**
+The PHP polling RFC discusses ZTS signal handling as one internal motivation. That is not a ZTS-only requirement for the user-facing polling API.[^php-poll-rfc] LowPHP uses the API in NTS workers and obtains multicore execution from multiple PHP processes and local Go services.
 
-### Language capabilities and caching
-
-LowPHP combines PHP 8.6's Poll API with Fibers, available since PHP 8.1, modern types, exceptions, and OPcache. APCu provides memory caching for compiled templates and explicitly cached query results.
-
-| Technology | Application value |
+| NTS choice in LowPHP | Practical value |
 | --- | --- |
-| Native Io\Poll | Network event waiting through a native PHP interface |
-| Native Fiber | Sequential code for coroutine tasks and their waiting relationships |
-| A unified PHP 8.6 baseline | Focused maintenance, deployment, and regression validation |
-| OPcache and APCu | Reuse of bytecode, compiled templates, and selected application data |
-| Types and exceptions | Clear input contracts, task results, and error propagation |
+| One PHP execution thread per worker | Matches cooperative Fiber scheduling without an embedded PHP thread pool |
+| Direct engine-global access | Avoids the ZTS thread-local global-access path; the actual performance difference depends on the build and workload |
+| A fixed NTS extension ABI | Keeps the PHP binary and its modules on an explicit, consistent build target |
+| Process-based supervision | Gives worker restart, recycling and resource accounting clear process boundaries |
 
-### Deploying PHP 8.6 NTS CLI
+PHP 8.6 source uses direct global access in NTS and thread-local access macros in ZTS.[^php-globals] Process supervision is a benefit of LowPHP's process model, not a property exclusive to NTS: a ZTS build can also run multiple processes.
 
-**LowPHP's runtime specification is PHP 8.6 NTS CLI.** Each worker schedules Fibers within a single thread, while multiple worker processes use multiple CPU cores. NTS matches this process model directly. Startup checks validate the runtime version and required capabilities.
+On 2026-12-01, a local PHP 8.6.0 CLI capability check reported `PHP_ZTS=false`, created an `Io\Poll\Context` using `Epoll`, and received a readable-stream event. This verifies the NTS polling path in that environment; it is not an NTS-versus-ZTS performance benchmark.
 
-Worker defaults account for CPU affinity, cpusets, and cgroup CPU quotas. `LOWPHP_WORKERS` provides an explicit setting. Memory, site counts, and database connection budgets guide deployment sizing.
+PHP 8.6 also optimizes ZTS global and thread-local access.[^php86-zts] NTS should therefore be understood as a fit for this worker model, not a promise of higher throughput or lower total memory in every application. Multiple processes require their own memory budgets, and synchronous PDO still occupies its worker. Designs that embed PHP in a threaded host or use extensions requiring ZTS need a different build and integration plan.
 
-The base runtime uses `pcntl`, `posix`, and `sockets`; MySQL uses `pdo_mysql`. Other extensions are selected for the application. APCu caching in CLI uses `apc.enabled=1` and `apc.enable_cli=1`. The current runtime has been validated on Debian under WSL.
+### Which operations cooperate
 
-## 5. Developing with coroutines
+| Operation | LowPHP execution path |
+| --- | --- |
+| HTTP sockets, framework Redis, SSE and Go RPC | Cooperative waiting through the runtime |
+| `lowphp::sleep()` and `lowphp::usleep()` | Suspend the task until its timer is ready |
+| `lowphp::curl_exec()` | cURL multi with cooperative waiting |
+| Framework file and tool interfaces | Go performs the operation while the calling Fiber waits |
+| PDO queries and ordinary blocking calls | Occupy the current PHP worker during execution |
+| PHP computation | Uses the current worker's execution time |
 
-The global `go()` function creates a task and returns a `LowphpTask` handle with `join()`, timeout, and cancellation operations. The `lowphp::` interfaces expose cooperative waiting, file operations, cURL execution, and subprocess handling.
+LowPHP does not require Swoole as its coroutine foundation or assume a global Runtime Hook covers third-party code. Application teams use supported interfaces; framework engineers maintain the adapters. Native PHP and enabled extensions still have their own compatibility and resource requirements.
 
-Place this example inside a controller method and add `use lowphp;` at the top of its namespaced source file:
+For a library such as Guzzle, cooperative behavior depends on the selected handler and its integration with the scheduler, not just the package name or use of a Promise.[^guzzle] Introducing a new I/O-heavy package is therefore an integration task; ordinary application developers can keep using the resulting approved service interface.
+
+When an endpoint benefits from explicit parallel waiting, it can create tasks and collect their results:
 
 ```php
-// Two sequential waits of 200 ms each.
-$started = hrtime(true);
-lowphp::sleep(0.2);
-lowphp::sleep(0.2);
-$sequentialMs = (hrtime(true) - $started) / 1_000_000;
-
-// Create both tasks before collecting their results so their waits overlap.
-$started = hrtime(true);
 $first = go(function () {
     lowphp::sleep(0.2);
     return 'A';
@@ -109,121 +119,98 @@ $second = go(function () {
     lowphp::sleep(0.2);
     return 'B';
 });
+
 $results = [$first->join(), $second->join()];
-$concurrentMs = (hrtime(true) - $started) / 1_000_000;
-
-echo enjson([
-    'sequential_ms' => round($sequentialMs, 2),
-    'concurrent_ms' => round($concurrentMs, 2),
-    'results' => $results,
-]);
+echo enjson($results);
 ```
 
-The example demonstrates overlapping waits: sequential execution typically takes around 400 ms, while concurrent execution takes around 200 ms. Actual timings include scheduling overhead and machine load.
+These waits can overlap. This example demonstrates scheduling behavior, not a throughput benchmark or parallel CPU execution. In a namespaced controller, import `lowphp` as required by the application.
 
-| Task | Execution model |
+## 5. Synchronous PDO is a deliberate, visible tradeoff
+
+The Model keeps SQL construction, parameter binding, native prepared statements, transactions and result processing in PHP. Resident objects reuse connections by site and worker, while active transactions require exclusive connection ownership.
+
+This keeps database behavior familiar to PHP developers and avoids adding an asynchronous MySQL protocol implementation to the application's execution path. The corresponding cost is explicit: **a synchronous query occupies its PHP worker until the call returns**.
+
+If a query takes two seconds, other Fibers on that worker cannot be scheduled during that synchronous call, including SSE heartbeat code on the same worker. Other workers can continue serving requests. Increasing the worker count adds capacity, but does not make the query asynchronous.
+
+Application teams own query shape, indexes, transaction scope and result size. Runtime and operations teams own connection budgets, timeouts, worker sizing and workload separation. Reports or long queries can use designated background jobs or separate process groups; the architecture does not make them universally forbidden or automatically harmless.
+
+Database capacity planning must account for all sites, workers and any additional transaction connections. A larger worker count can increase database pressure as well as request capacity.
+
+## 6. Go Core provides local tools with explicit resource boundaries
+
+Go Core exposes file operations, image processing, HTML sanitization and document tools over a local Unix socket. Capabilities include WebP conversion, Excel, QR codes, Sqids and PDF generation driven through Chromium.
+
+The PHP Fiber waits cooperatively for a supported RPC call, allowing its worker to schedule other ready work. The tool's computation and allocations run outside that PHP worker, giving the tool service a separate process lifecycle and monitoring boundary.
+
+A process boundary is not a resource quota. PHP, Go and Chromium still share host resources. Large payloads can incur serialization, copying and buffering costs, and one overloaded tool service can affect several callers. Tool concurrency, payload sizes, queueing and execution deadlines need explicit budgets; deployment-level CPU and memory limits provide additional control.
+
+Application developers call a file, image or document service. Runtime and operations teams maintain its RPC integration, execution limits, failure handling and deployment.
+
+## 7. An integrated application layer, with resident-state discipline
+
+| Application capability | Framework interface and organization |
 | --- | --- |
-| HTTP sockets, framework Redis, SSE, Go RPC | Poll/Fiber schedules waiting and resumption |
-| `lowphp::sleep()` and `usleep()` | Suspend the current task until its deadline |
-| `lowphp::file_put_contents()` and related APIs | Go performs the file operation while the PHP Fiber waits |
-| `lowphp::curl_exec()` | cURL multi handles requests with cooperative waiting |
-| `lowphp::exec()` | Starts a subprocess using an argument array and cooperatively waits for output and completion |
-| PDO MySQL and PDO SQLite | Execute synchronously, occupying the current worker during the query |
-| PHP computation and native synchronous calls | Execute sequentially within the current worker |
+| Input and JSON | `J()`, `P()`, `G()`, `enjson()` and `dejson()` |
+| Data access | Model queries, parameter binding, transactions, `linker()` and `page()` |
+| Templates and caching | APCu-backed compiled templates and explicit data caching |
+| Files and rich text | Framework upload/file interfaces and Go-backed HTML sanitization |
+| Cookies | Framework-managed access through `$this->S()` and `$this->SD()` |
+| Real-time responses | SSE delivery with Redis Pub/Sub and shared subscription forwarding |
 
-Coroutines overlap I/O waits, processes provide multicore execution, and Go tools handle suitable standalone work. These roles give application developers a clear way to organize queries, network requests, and computation.
+The framework provides request context, output handling and child-task lifecycle management. Application code keeps user-specific data within that context and avoids putting it into persistent globals, static properties or shared service state. Reusable connections and caches need clear ownership and keys.
 
-Child tasks share their parent request's lifecycle: normal completion gathers results, and early termination triggers cancellation and cleanup. Durable background work can use a dedicated job system.
+SSE makes scheduling latency visible. Query latency, blocking dependencies and long PHP computations can delay heartbeats on their worker. A team can place push connections and reporting work in separate sites or process groups when their latency requirements differ; this is a deployment design choice, not an automatic guarantee.
 
-## 6. Database and application features
+## 8. Comparison: LowPHP, Swoole, Workerman/webman and FrankenPHP
 
-### Direct PDO connections and native prepares
+These projects operate at different layers. LowPHP combines an application framework, runtime and local tools. Swoole provides an extension-level runtime. Workerman is a resident network framework, with webman providing an application framework above it. FrankenPHP is a PHP application server. The comparison describes architecture and integration choices rather than a performance ranking.
 
-The Model builds SQL, binds parameters, executes queries, manages transactions, and processes results within PHP. Normal queries reuse a PDO connection per site and worker, held by a resident object. Active transactions own their connections, giving queries and transaction state clear ownership.
+| Dimension | LowPHP | Swoole | Workerman / webman | FrankenPHP |
+| --- | --- | --- | --- | --- |
+| Application model | Integrated controllers, Model, templates and tools | Uses an application layer built on the runtime | Workerman runtime with webman application conventions | Runs PHP applications; classic and optional worker modes |
+| Execution foundation | PHP 8.6 NTS CLI, worker processes, native Poll/Fiber | C/C++ extension and its scheduler | Worker processes; coroutine behavior depends on driver | Embedded PHP ZTS execution threads |
+| Cooperative I/O | Explicit supported framework interfaces | Coroutine APIs and Runtime Hooks for supported I/O | Depends on Fiber, Swoole or Swow driver and components | Worker persistence alone does not coroutine PHP calls |
+| Synchronous database calls | Occupy the current PHP worker | Behavior depends on supported hooks and configuration | Depends on driver and database component | Occupy the PHP execution thread handling the call |
+| Everyday business code | Familiar controller/Model/template flow | Depends on the application framework | Familiar webman controller/service flow | Existing framework conventions and mode integration |
+| Tool integration | Local Go Core over Unix socket RPC | Application/task components selected by the project | Application/worker components selected by the project | Go hosts the PHP server; tools remain an application choice |
+| Operational focus | Nginx, PHP workers, Go services and resource budgets | Extension compatibility and runtime configuration | Worker/driver/component selection | PHP server thread pool and worker lifecycle |
 
-Queries support `?`, `:name`, and array parameter expansion. Condition values use native server-side prepared statements. Server-side structure validation and application allowlists manage table names, fields, and ordering.
+Swoole's Runtime Hooks adapt supported blocking operations inside its coroutine environment; they are not a blanket promise for every library.[^swoole] Workerman's coroutine interface supports Fiber, Swoole and Swow drivers, with different I/O behavior; its Fiber driver does not automatically adapt blocking PHP calls.[^workerman]
 
-```php
-$user = $this->M()
-    ->table('user')
-    ->where('id=:id AND status=?')
-    ->bind(['id' => $id, 1])
-    ->find();
-```
+**FrankenPHP's Go integration and LowPHP's Go Core serve different roles.** FrankenPHP embeds PHP through CGO with ZTS execution threads. LowPHP keeps NTS PHP CLI workers and a separate local Go tool service.[^franken-internals] FrankenPHP classic mode offers a PHP-FPM-style serving model; worker mode keeps an application booted between requests and requires appropriate lifecycle integration.[^franken-classic][^franken-worker]
 
-PDO executes synchronously, so query duration contributes directly to the worker's execution time. Short transactions, suitable indexes, and focused result sets help keep requests and SSE heartbeats responsive. Database connections are managed per site and worker, while Redis uses connection management suited to cooperative access and Pub/Sub.
+Running a persistent worker in either design does not make arbitrary database or network code nonblocking. Selection should follow the desired application framework, dependency behavior, deployment model and operating requirements.
 
-### Sites, templates, and input
+## 9. Suitable workloads and evaluation
 
-| Capability | Design and usage |
-| --- | --- |
-| Site organization | Database connections, template settings, cache keys, and Redis prefixes are scoped by site |
-| Templates | APCu stores compiled code with expiry settings from each site's `config.php`; on-demand compilation also takes place in memory |
-| Relationships | `linker()` fetches related records in batches and selects query strategies using indexes and relationship sizes |
-| Pagination | `page()` retains page-number navigation and chooses backend anchors and deferred field loading for suitable indexed queries |
-| Input | `J()`, `P()`, and `G()` organize JSON, form, and path parameters |
-| JSON | `enjson()` and `dejson()` preserve numbers, booleans, null, and strings by default |
-| Rich text | `$this->allow()->P()` or `J()` uses Go allowlist sanitization for HTML body fragments |
-| Cookies | `$this->S()` and `$this->SD()` provide framework-managed Cookie access |
-| Request lifecycle | The framework manages request output, context, child tasks, and request-scoped `exit` / `die` |
+LowPHP fits teams that want familiar PHP application development with an integrated resident runtime: administration systems, account portals, multiple sites, short-query APIs, SSE notifications and file/document workflows.
 
-## 7. Go tools and real-time SSE applications
+Workloads with frequent slow SQL, large computations or many unadapted blocking dependencies need deliberate integration and capacity planning. They may use separated job processes, dedicated push services or a different runtime arrangement according to the workload.
 
-Go Core exposes local tools over a Unix socket. A calling PHP Fiber waits for the result while its worker continues scheduling other tasks.
+Application teams should validate business correctness and the documented component contract. Runtime and operations teams should measure throughput, P95/P99 latency, errors, worker memory, query duration, SSE heartbeat delay, tool queueing and database connections under representative load. Compare alternatives using the same queries, cache state, response sizes and resource limits.
 
-- **File services:** reading, writing, appending, directory creation, renaming, and metadata queries within site-root boundaries.
-- **Image processing:** content validation, resizing, and WebP encoding; GIF animation is preserved, and SVG uses restricted rasterization before encoding.
-- **HTML sanitization:** allowlist policies for rich text accepted by the application.
-- **Documents and utilities:** Excel, QR codes, Sqids, and PDF generation driven by Go using Chromium.
-- **Task resource management:** tool-specific concurrency, resource budgets, and execution deadlines.
+## 10. Deployment and responsibilities in practice
 
-SSE delivers events through persistent HTTP responses. Redis Pub/Sub distributes messages, and a shared subscription Hub forwards them to the appropriate connections. The runtime handles waiting, heartbeats, disconnect cleanup, and message-service reconnection. This supports device status, account changes, and progress notifications.
+The runtime baseline is PHP 8.6 NTS CLI with the required PHP extensions, Nginx and the local Go services. Worker sizing must account for CPU, memory, site count and database connection capacity. APCu use in CLI requires the appropriate CLI configuration.
 
-## 8. Architectural characteristics alongside Swoole and Workerman
+In the WNMP lowphp site configuration, Nginx serves public static files and forwards application routes through a per-domain Unix socket. Direct `.php` requests return 403. The deployment workflow belongs to the platform/operations track; the application team focuses on routes, data and user-visible behavior.
 
-All three approaches support resident PHP services, with distinct choices for runtime integration, event loops, and application organization. Workerman's coroutine interfaces in this comparison follow its official 5.1+ documentation.
+See the [lowphp deployment guide](docs/lowphp.md) for installation, site creation, socket permissions and verification.
 
-| Dimension | LowPHP | Swoole | Workerman |
-| --- | --- | --- | --- |
-| Role | PHP 8.6 application framework, runtime, and integrated Go tools | C/C++ extension for asynchronous networking and coroutines | PHP resident network-service framework |
-| Runtime baseline | PHP 8.6 NTS CLI | A PHP environment matched to the extension version | A PHP environment matched to the framework version and driver |
-| Event loop | Native Io\Poll and a custom Fiber scheduler | Extension-managed event loop and scheduler | Selectable event loops; Fiber uses Revolt, with Swoole/Swow drivers also available |
-| Tasks | `go()` returns a joinable task handle | Coroutine creation, scheduling, and synchronization primitives | A common Coroutine API for Fiber, Swoole, and Swow |
-| I/O integration | Explicit framework interfaces participate in scheduling | Coroutine APIs and Runtime Hooks for supported I/O | Driver-specific coroutine interfaces and I/O capabilities |
-| MySQL | Synchronous PDO with site/worker connection reuse | Supported hooks or coroutine database implementations | Synchronous or asynchronous database components selected for the application |
-| Multicore execution | PHP worker processes and Go tool tasks | Multi-process services and task mechanisms | Worker processes and supporting components |
-| Application organization | Integrated Model, templates, input, uploads, and SSE | Can be combined with an application framework | Can be combined with application frameworks such as webman |
+## Technical references
 
-LowPHP starts from a unified PHP 8.6 baseline and integrates native event waiting, application features, and local Go tools. Swoole emphasizes extension-level runtime integration and I/O coroutine support. Workerman offers flexible event-loop and component composition.
+The external references describe their respective runtimes and APIs. LowPHP-specific architecture and interfaces are described in this project. Reference date: 2026-12-01.
 
-Selection can follow application structure, deployment preferences, and the team's maintenance approach. Performance evaluation can hold queries, response sizes, cache state, worker counts, and connection settings constant, then assess throughput, P95/P99 latency, errors, and resource use together.
-
-## 9. Application scenarios
-
-LowPHP suits applications that combine PHP business logic, resident Linux deployment, database access, real-time events, and file tools. Examples include:
-
-- Administration systems, account portals, and multi-site applications.
-- API services centered on short queries and cached reads.
-- Platforms delivering device status, account changes, and progress updates over SSE.
-- Business workflows involving image uploads, Excel, PDF, and QR codes.
-- Teams seeking consistent management of PHP runtimes and local Go tools.
-
-Starting from PHP 8.6's native capabilities, LowPHP gives application logic, I/O waiting, multicore execution, and tool computation dedicated roles, keeping the architecture direct and application development familiar.
-
-## References
-
-Project implementation and usage:
-
-- [PHP runtime core](master.php)
-- [PHP PDO Model](docs/model-legacy-compatibility.md)
-- [Requests, templates, input, and coroutines](docs/request-compatibility.md)
-- [Cooperative I/O and uploads](docs/async-io-uploads.md)
-- [Pagination optimization](docs/page-pagination.md)
-- [Coroutine comparison example](examples/coroutines/coroutine.php)
-
-External documentation, consulted on 2026-12-01:
-
-- [PHP manual: I/O Polling](https://www.php.net/manual/en/book.io.php)
-- [PHP manual: Fibers](https://www.php.net/manual/en/language.fibers.php)
-- [Swoole documentation: Runtime Hooks](https://github.com/swoole/docs/blob/master/public/zh-cn/runtime.md)
-- [Workerman documentation: Coroutine](https://manual.workerman.net/doc/en/coroutine/coroutine.html)
+[^php-io]: [PHP manual: I/O polling](https://www.php.net/manual/en/book.io.php).
+[^php-fibers]: [PHP manual: Fibers](https://www.php.net/manual/en/language.fibers.php).
+[^guzzle]: [Guzzle: handlers and middleware](https://docs.guzzlephp.org/en/stable/handlers-and-middleware.html).
+[^swoole]: [Swoole: Runtime Hooks](https://github.com/swoole/docs/blob/main/public/zh-cn/runtime.md).
+[^workerman]: [Workerman: coroutines and drivers](https://manual.workerman.net/doc/en/coroutine/coroutine.html).
+[^franken-internals]: [FrankenPHP: internals](https://frankenphp.dev/docs/internals/).
+[^franken-classic]: [FrankenPHP: classic mode](https://frankenphp.dev/docs/classic/).
+[^franken-worker]: [FrankenPHP: worker mode](https://frankenphp.dev/docs/worker/).
+[^php-poll-rfc]: [PHP RFC: Polling API](https://wiki.php.net/rfc/poll_api).
+[^php-globals]: [PHP 8.6.0 source: engine global-access macros](https://github.com/php/php-src/blob/php-8.6.0/Zend/zend_globals_macros.h).
+[^php86-zts]: [PHP 8.6.0 ChangeLog: ZTS and TSRM optimizations](https://www.php.net/ChangeLog-8.php#PHP_8_6).

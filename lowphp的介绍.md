@@ -1,106 +1,116 @@
 # LowPHP 介绍
 
-> 面向 PHP 8.6 的常驻应用框架，让 PHP 业务开发、原生协程调度与 Go 工具服务高效协作。
+> 保持熟悉的 PHP 业务开发方式，由常驻运行时、原生协程调度和本地 Go 工具承接底层能力。
 
 [English](lowphp-introduction.en.md) · 更新于 2026-12-01
 
-## 1. LowPHP 是什么
+LowPHP 是面向 Linux 的 PHP 应用框架与常驻运行时，核心采用 **PHP 8.6 NTS CLI + Io\Poll + Fiber + 多进程 worker + 本地 Go Core** 架构，集成控制器、数据库访问、模板、上传和 SSE 实时推送。
 
-LowPHP 是面向 Linux 的 PHP 常驻应用框架与运行时，集成 HTTP 服务、协程调度、数据库模型、模板引擎、上传处理及 SSE 实时推送。
+它的核心设计原则是：**业务层开发方式与传统 PHP-FPM 框架应用基本一致，将框架底层与业务开发划分为不同的职责梯队。** PHP 表达业务逻辑，框架管理协作等待与请求生命周期，多进程提供并行处理能力，Go 提供本地工具与运行时管理能力。
 
-核心采用 **PHP 8.6 NTS CLI + Io\Poll + Fiber + 多进程 worker + 本地 Go Core** 架构。PHP 负责路由、业务编排、数据访问和页面渲染；Go 负责站点管理、文件服务及可独立处理的计算任务。
+## 1. 业务开发保持熟悉的工作方式
 
-这套设计让业务保持熟悉的 PHP 开发方式，同时获得常驻执行、协程 I/O、实时事件和多语言协作能力，适合 API 服务、管理系统、账户中心及实时业务平台。
+日常业务仍然围绕控制器、输入校验、Model 查询、模板渲染和 JSON 输出展开，开发习惯与传统 PHP-FPM 下的框架应用接近。开发者无需理解事件循环、Fiber 实现、worker 监管或 Unix socket 协议，就能完成这些功能。
 
-## 2. 现代基线，轻装设计
+控制器方法仍可使用熟悉的查询与响应流程。下面的 `$id` 代表已经校验的业务标识：
 
-LowPHP 从 PHP 8.6 的原生能力出发，围绕统一的运行环境设计事件循环、请求生命周期和业务接口。
+```php
+$user = $this->M()
+    ->table('user')
+    ->where('id=:id AND status=?')
+    ->bind(['id' => $id, 1])
+    ->find();
 
-明确的技术基线使架构选型更集中，部署和验证路径更清晰：
+echo enjson($user);
+```
 
-- **PHP 8.6 NTS CLI**：统一语言版本与运行模式。
-- **原生 Poll 与 Fiber**：由框架管理事件等待、任务调度和协程生命周期。
-- **PHP 本地数据库访问**：Model 直接使用 PDO 原生预处理和连接复用。
-- **本地 Go 工具服务**：按任务特点处理文件、图像和文档。
-- **APCu 内存模板缓存**：按站点配置保存编译代码与有效期。
-- **稳定的业务接口**：控制器、Model、模板和工具围绕一致的调用方式协作。
+并发是按业务需要使用的工具，不是每个接口都必须学习的前置知识。常规 CRUD 不需要直接调用 `Fiber::suspend()`、编写 socket 轮询或构造 RPC 消息。业务代码按框架文档使用接口和经过适配的组件，等待、恢复与清理由底层团队负责。
 
-PHP 专注业务，Poll/Fiber 管理等待，多进程利用多核，Go 承担独立工具任务，各层职责清楚、调用路径直接。
+这里的“接近传统 PHP-FPM”指开发流程和代码组织方式；已有第三方库的接入仍需核对其 I/O 行为及常驻进程中的状态管理。
 
-## 3. 架构与请求路径
+## 2. 按职责划分开发梯队
+
+LowPHP 将业务开发、框架运行时开发、部署运维划分为不同的职责梯队。团队可以由专人分别负责，小团队也可以由同一人承担多个角色，但各层的接口与责任应保持清楚。
+
+| 职责梯队 | 负责内容 | 工作接口 |
+| --- | --- | --- |
+| 业务开发 | 路由、控制器、校验、权限、查询、模板及业务规则 | 框架 API、可复用服务和业务测试 |
+| 框架与运行时开发 | Poll/Fiber 调度、请求上下文、连接归属、取消、worker 生命周期和 Go RPC | 稳定的业务接口与组件约定 |
+| 部署与运维 | Nginx、进程、socket 权限、CPU/内存预算、监控及发布 | 配置、服务控制和运行指标 |
+
+业务开发者新增接口时，无需重新设计调度器；底层开发者调整 I/O 实现时，无需改写业务规则；运维人员通过明确的进程和资源边界完成容量配置与观测。
+
+业务侧需要遵守的约定保持简洁：正确使用请求级数据，使用受支持的 I/O 接口，控制事务范围，将长时间任务交给团队约定的作业接口。具体机制由对应梯队维护。
+
+## 3. 整体架构与执行路径
 
 ```mermaid
 flowchart TD
-    Client[浏览器或 API 客户端] --> Nginx[Nginx：HTTPS、静态资源、反向代理]
-    Nginx -->|HTTP over Unix Socket| Workers[PHP 8.6 NTS 常驻 workers]
-    Manager[Go 启动器与站点管理器] -.管理.-> Runtime[PHP 站点主进程]
-    Runtime -.fork、重载与回收.-> Workers
-    Workers --> Loop[Io Poll + Fiber 调度器]
-    Loop --> Business[控制器、Model、模板与业务逻辑]
-    Business -->|同步 PDO、原生预处理| MySQL[(MySQL / MariaDB)]
-    Business -->|协程网络 I/O| Redis[(Redis / PubSub)]
-    Business -->|Unix Socket RPC| Core[Go Core 工具服务]
-    Core --> Tools[文件、图像、HTML 净化、Excel、PDF、二维码]
-    Business -->|事件流响应| SSE[SSE 客户端]
+    Client[浏览器或 API 客户端] <-->|HTTPS 与 SSE| Nginx[Nginx]
+    Nginx <-->|Unix socket 上的 HTTP| Workers[PHP 8.6 NTS workers]
+    Manager[Go 启动器与站点管理器] -.管理.-> Supervisor[PHP 站点主进程]
+    Supervisor -.创建与监管.-> Workers
+    Workers --> Scheduler[Io Poll 与 Fiber 调度器]
+    Scheduler --> App[控制器、Model、模板]
+    App -->|同步 PDO| Database[(MySQL / MariaDB)]
+    App <-->|协作 I/O 与 PubSub| Redis[(Redis)]
+    App <-->|Unix socket RPC| Core[Go Core]
+    Core --> Tools[文件、图像、HTML 与文档工具]
 ```
 
-| 层次 | 职责 |
+动态请求经 Nginx 直接进入 PHP HTTP 服务。数据库路径是 **PHP → PDO → 数据库**，工具调用路径是 **PHP → Unix socket RPC → Go Core**。Go 不位于每一次 SQL 查询的中间。
+
+| 层次 | 主要职责 |
 | --- | --- |
-| Nginx | HTTPS、公开静态资源、反向代理及内部目录保护 |
-| Go 启动器与管理器 | 站点发现、运行时启动、重载及文件归属处理 |
-| PHP 站点主进程 | 创建和监管 PHP worker，管理进程退出与重载 |
-| PHP worker | HTTP 请求、业务逻辑、Model、模板和协程调度 |
-| Go Core | 文件操作、上传转换、HTML 净化和文档工具 |
-| MySQL / MariaDB | 业务数据、原生预处理和事务 |
-| Redis | 缓存、发布订阅与实时消息分发 |
+| Nginx | HTTPS、公开静态资源、反向代理和内部目录保护 |
+| Go 启动器与 PHP 主进程 | 站点启动、worker 监管、重载与退出 |
+| PHP worker | 请求处理、业务代码、数据库访问、模板及协作调度 |
+| Go Core | 本地文件服务和可独立执行的工具任务 |
+| 数据库与 Redis | 持久数据、缓存和消息分发 |
 
-动态请求从 Nginx 经 Unix Socket 直接进入 PHP HTTP 服务。数据库查询采用 PHP → PDO → MySQL 路径；工具调用采用 PHP → Unix Socket RPC → Go Core 路径。两类任务分别沿各自的执行链路完成。
+这套分工让进程承担多核执行，让协程重叠受支持的等待，让 Go 在 PHP worker 之外处理特定工具任务。
 
-## 4. PHP 8.6 的价值与 NTS 选型
+## 4. 将原生能力封装在普通业务接口之下
 
-### 原生事件等待与协程调度
+PHP 原生 polling API 用于等待流的就绪事件，Fiber 提供可挂起的调用栈。LowPHP 在这些基础能力之上组织任务调度、期限、取消和 Channel。[^php-io][^php-fibers]
 
-PHP 8.6 提供 **Io\Poll** 事件多路复用接口，LowPHP 通过它等待网络读写事件，并恢复对应的 Fiber。
+每个 PHP worker 在单线程中调度 Fiber，多个 NTS worker 进程利用多核。Fiber 本身不会把阻塞操作自动变成异步 I/O，只有接入运行时调度约定的操作，才能在等待时让出执行机会。
 
-Poll 提供底层事件等待能力，Fiber 提供可挂起、可恢复的调用栈，LowPHP 在两者之上组织任务队列、定时等待、超时、取消和 Channel。进程信号通过 pcntl 与唤醒机制接入运行时。
+### 为什么采用 NTS worker
 
-三者分工明确：**Poll 关注就绪事件，Fiber 保存执行现场，LowPHP 决定任务何时继续。**
+PHP polling RFC 将 ZTS 信号处理列为引入 polling 的一个内部动机，这不代表用户态 polling API 只能在 ZTS 下使用。[^php-poll-rfc] LowPHP 在 NTS worker 中使用该 API，通过多个 PHP 进程和本地 Go 服务利用多核。
 
-### 统一语言能力与缓存体系
-
-LowPHP 将 PHP 8.6 的 Poll API，与 PHP 自 8.1 起提供的 Fiber、现代类型系统、异常机制和 OPcache 结合，形成统一的开发与运行基础。APCu 为模板编译代码及显式查询结果提供内存缓存。
-
-| 技术选择 | 对业务的价值 |
+| LowPHP 的 NTS 选型 | 实际价值 |
 | --- | --- |
-| 原生 Io\Poll | 通过 PHP 原生接口组织网络事件等待 |
-| 原生 Fiber | 用顺序代码表达协程任务与等待关系 |
-| PHP 8.6 统一基线 | 集中维护、部署和回归验证 |
-| OPcache 与 APCu | 复用字节码、模板编译代码和按需缓存的数据 |
-| 类型与异常机制 | 明确输入、任务结果及错误传播方式 |
+| 每个 worker 只有一个 PHP 执行线程 | 与 Fiber 协作调度直接匹配，无需维护嵌入式 PHP 线程池 |
+| 引擎全局状态直接访问 | 省去 ZTS 的线程局部全局访问路径，具体性能差异取决于构建和负载 |
+| 固定 NTS 扩展 ABI | PHP 主程序与模块使用明确、一致的构建规格 |
+| 进程化监管 | worker 重启、回收和资源核算具有清楚的进程边界 |
 
-### PHP 8.6 NTS CLI 部署
+PHP 8.6 源码中，NTS 直接访问相关引擎全局变量，ZTS 使用线程局部访问宏。[^php-globals] 进程化监管属于 LowPHP 多进程模型的收益，不是 NTS 独占的能力；ZTS 同样可以采用多进程。
 
-**LowPHP 的运行规格为 PHP 8.6 NTS CLI。** 每个 worker 在单线程中调度 Fiber，多个 worker 共同利用多核 CPU。NTS 与这一进程模型直接匹配，版本与能力检查在启动阶段完成。
+2026-12-01 的本地 PHP 8.6.0 CLI 能力测试显示：`PHP_ZTS=false`，可以创建后端为 `Epoll` 的 `Io\Poll\Context`，并成功收到流的可读事件。该结果验证了当前环境下的 NTS polling 路径，不是 NTS 与 ZTS 的性能对照测试。
 
-worker 数量默认综合 CPU 亲和性、cpuset 和 cgroup CPU 配额计算，也可通过 `LOWPHP_WORKERS` 设置。部署时结合内存、站点数量和数据库连接预算确定规模。
+PHP 8.6 也优化了 ZTS 的全局状态与线程局部访问。[^php86-zts] 因此，NTS 的价值应理解为与当前 worker 模型匹配，不能承诺任何应用都更快或总内存更低。多个进程需要分别预算内存，同步 PDO 仍然占用所在 worker；如果设计需要将 PHP 嵌入多线程宿主，或使用要求 ZTS 的扩展，则需要另一套构建与集成方案。
 
-基础运行时使用 `pcntl`、`posix`、`sockets`，MySQL 使用 `pdo_mysql`，其他扩展按业务启用。CLI 的 APCu 缓存配置为 `apc.enabled=1` 和 `apc.enable_cli=1`。当前运行环境已在 WSL Debian 上完成验证。
+### 哪些操作参与协作等待
 
-## 5. 协程开发方式
+| 操作 | LowPHP 中的执行路径 |
+| --- | --- |
+| HTTP socket、框架 Redis、SSE 和 Go RPC | 通过运行时协作等待 |
+| `lowphp::sleep()`、`lowphp::usleep()` | 挂起任务，定时条件满足后恢复 |
+| `lowphp::curl_exec()` | 通过 cURL multi 协作等待 |
+| 框架文件与工具接口 | Go 执行操作，调用方 Fiber 等待结果 |
+| PDO 查询和普通阻塞调用 | 执行期间占用当前 PHP worker |
+| PHP 计算 | 消耗当前 worker 的执行时间 |
 
-业务通过全局 `go()` 创建任务，返回的 `LowphpTask` 提供 `join()`、超时及取消操作。`lowphp::` 提供参与调度的等待、文件、cURL 和子进程接口。
+LowPHP 的协程基础不依赖 Swoole，也不假设一个全局 Runtime Hook 能覆盖所有第三方代码。业务团队使用受支持的接口，底层团队维护适配器；PHP 本身及启用的扩展仍有各自的兼容性和资源要求。
 
-下面的代码可放在控制器方法中；命名空间文件顶部添加 `use lowphp;`：
+以 Guzzle 为例，能否协作等待取决于实际 handler 及其与调度器的接入方式，不能仅凭包名或 Promise 接口判断。[^guzzle] 因此，引入新的重 I/O 组件属于集成工作；普通业务开发者使用适配完成后的服务接口即可。
+
+当接口确实需要显式重叠等待时，可以创建任务后汇总结果：
 
 ```php
-// 顺序等待两次，每次 200 ms。
-$started = hrtime(true);
-lowphp::sleep(0.2);
-lowphp::sleep(0.2);
-$sequentialMs = (hrtime(true) - $started) / 1_000_000;
-
-// 先创建任务，再汇总结果，两个等待可以重叠。
-$started = hrtime(true);
 $first = go(function () {
     lowphp::sleep(0.2);
     return 'A';
@@ -109,121 +119,98 @@ $second = go(function () {
     lowphp::sleep(0.2);
     return 'B';
 });
+
 $results = [$first->join(), $second->join()];
-$concurrentMs = (hrtime(true) - $started) / 1_000_000;
-
-echo enjson([
-    'sequential_ms' => round($sequentialMs, 2),
-    'concurrent_ms' => round($concurrentMs, 2),
-    'results' => $results,
-]);
+echo enjson($results);
 ```
 
-这个示例展示等待重叠：顺序执行通常约 400 ms，协程执行通常约 200 ms，实际耗时包含任务调度和机器负载。
+两个等待可以重叠。示例用于说明调度行为，不代表吞吐量测试，也不代表 CPU 计算并行；命名空间控制器按项目要求引入 `lowphp`。
 
-| 任务类型 | 执行方式 |
+## 5. 同步 PDO：明确收益，也明确边界
+
+Model 在 PHP 内完成 SQL 构造、参数绑定、原生预处理、事务和结果处理。常驻对象按站点及 worker 复用连接，活动事务需要独占其连接。
+
+这样可以保留 PHP 开发者熟悉的数据库语义，并减少在业务执行链路中维护异步 MySQL 协议的复杂度。对应代价同样明确：**同步查询在返回之前会占用所在 PHP worker。**
+
+如果一条查询耗时两秒，这次同步调用期间，同一 worker 内的其他 Fiber 无法继续被调度，包括该 worker 上的 SSE 心跳代码；其他 worker 仍可处理请求。增加 worker 能扩展处理容量，但不会让这条查询自动变成异步。
+
+业务团队负责查询方式、索引、事务范围和结果集；底层与运维团队负责连接预算、超时、worker 规模及负载分离。报表或长查询可以交给专门的后台作业、独立进程组，既不应一概禁止，也不能认为放进协程就没有影响。
+
+数据库容量需要覆盖所有站点、worker 及额外事务连接。增加 worker 数量时，应同时评估数据库压力。
+
+## 6. Go Core：本地工具服务与资源边界
+
+Go Core 通过本地 Unix socket 提供文件操作、图像处理、HTML 净化和文档工具，涵盖 WebP 转换、Excel、二维码、Sqids，以及由 Chromium 完成的 PDF 生成。
+
+受支持的 RPC 调用使 PHP Fiber 协作等待，worker 可以继续调度其他就绪任务。工具计算和内存分配位于 PHP worker 之外，使工具服务具备独立的进程生命周期和监控边界。
+
+进程边界本身不等于资源配额。PHP、Go 和 Chromium 仍共享主机资源；大数据传输可能产生序列化、复制和缓冲成本，一个过载的工具服务也可能影响多个调用方。工具并发、输入大小、排队和执行期限需要明确预算，部署层可通过 CPU、内存限制进一步约束资源。
+
+业务开发者调用文件、图片或文档服务，底层与运维团队负责 RPC 接入、执行限制、失败处理和服务部署。
+
+## 7. 集成业务能力，遵循常驻状态约定
+
+| 业务能力 | 框架接口与组织方式 |
 | --- | --- |
-| HTTP Socket、框架 Redis、SSE、Go RPC | 由 Poll/Fiber 调度等待与恢复 |
-| `lowphp::sleep()` / `usleep()` | 挂起当前任务，到期恢复 |
-| `lowphp::file_put_contents()` 等文件接口 | Go 执行文件操作，PHP Fiber 等待结果 |
-| `lowphp::curl_exec()` | 通过 cURL multi 组织请求与协作等待 |
-| `lowphp::exec()` | 以参数数组启动子进程，协作等待输出与执行结果 |
-| PDO MySQL、PDO SQLite | 同步执行，查询期间占用当前 worker |
-| PHP 计算和原生同步调用 | 在当前 worker 顺序执行 |
+| 输入与 JSON | `J()`、`P()`、`G()`、`enjson()` 和 `dejson()` |
+| 数据访问 | Model 查询、参数绑定、事务、`linker()` 和 `page()` |
+| 模板与缓存 | APCu 编译模板缓存和显式数据缓存 |
+| 文件与富文本 | 框架上传、文件接口及 Go HTML 净化 |
+| Cookie | `$this->S()`、`$this->SD()` 管理的访问接口 |
+| 实时响应 | SSE、Redis Pub/Sub 及共享订阅转发 |
 
-协程负责重叠 I/O 等待，多进程负责多核执行，Go 工具负责适合独立封装的任务。业务可以据此安排查询、网络请求和计算工作。
+框架提供请求上下文、输出处理和子任务生命周期管理。业务代码将用户数据保留在请求上下文中，避免写入跨请求存活的全局变量、静态属性或共享服务状态；可复用连接和缓存需要明确归属与键空间。
 
-子任务与所属请求共同管理生命周期：正常返回时汇总结果，提前结束时执行取消和清理。持久后台作业可接入独立任务系统。
+SSE 会直接暴露调度延迟。查询、阻塞依赖和长时间 PHP 计算，都可能延迟所在 worker 的心跳。推送连接与报表业务的时延要求不同时，可按部署方案放入不同站点或进程组；这种分离需要团队明确安排，不是自动获得的保证。
 
-## 6. 数据库与应用能力
+## 8. 与 Swoole、Workerman/webman、FrankenPHP 比较
 
-### PDO 直连复用与原生预处理
+这些项目覆盖的层次并不完全相同：LowPHP 集成应用框架、运行时和本地工具；Swoole 提供扩展级运行时；Workerman 是常驻网络框架，webman 提供其上的应用框架；FrankenPHP 是 PHP 应用服务器。以下比较聚焦架构和接入方式，不作为性能排名。
 
-Model 在 PHP 内完成 SQL 构造、参数绑定、查询、事务和结果处理。普通查询按站点、按 worker 复用 PDO 连接，由常驻对象持有连接。活动事务独占连接，事务间的查询和状态保持清晰归属。
+| 维度 | LowPHP | Swoole | Workerman / webman | FrankenPHP |
+| --- | --- | --- | --- | --- |
+| 应用模型 | 集成控制器、Model、模板和工具 | 在运行时之上选择应用层 | Workerman 运行时与 webman 业务约定 | 运行 PHP 应用，提供 classic 与可选 worker 模式 |
+| 执行基础 | PHP 8.6 NTS CLI、多进程、原生 Poll/Fiber | C/C++ 扩展及其调度器 | 多进程，协程行为取决于驱动 | 嵌入式 PHP ZTS 执行线程 |
+| 协作 I/O | 显式接入的框架接口 | 协程 API 及受支持 I/O 的 Runtime Hook | 取决于 Fiber、Swoole、Swow 驱动和组件 | worker 常驻本身不会让 PHP 调用自动协程化 |
+| 同步数据库调用 | 占用当前 PHP worker | 取决于 Hook 支持和配置 | 取决于驱动与数据库组件 | 占用执行该调用的 PHP 线程 |
+| 日常业务开发 | 熟悉的控制器、Model、模板流程 | 取决于选用的上层框架 | 熟悉的 webman 控制器与服务流程 | 现有框架约定及对应模式的集成 |
+| 工具接入 | 通过 Unix socket RPC 调用本地 Go Core | 按项目选择应用或任务组件 | 按项目选择应用或 worker 组件 | Go 承载 PHP 服务器，工具由应用选择 |
+| 运维关注点 | Nginx、PHP worker、Go 服务和资源预算 | 扩展兼容性与运行时配置 | worker、驱动及组件配置 | PHP 服务器线程池和 worker 生命周期 |
 
-查询支持 `?`、`:name` 及数组参数展开。条件值通过服务端预处理绑定，表名、字段和排序由服务端结构校验与业务白名单共同管理。
+Swoole Runtime Hook 在协程环境中适配受支持的阻塞操作，不代表任意第三方库都无条件兼容。[^swoole] Workerman 协程接口支持 Fiber、Swoole、Swow，不同驱动具有不同 I/O 行为，Fiber 驱动不会自动接管 PHP 阻塞调用。[^workerman]
 
-```php
-$user = $this->M()
-    ->table('user')
-    ->where('id=:id AND status=?')
-    ->bind(['id' => $id, 1])
-    ->find();
-```
+**FrankenPHP 中的 Go 与 LowPHP 的 Go Core 承担不同职责。** FrankenPHP 通过 CGO 嵌入 PHP，并使用 ZTS 执行线程；LowPHP 使用 NTS PHP CLI worker 和独立的本地 Go 工具服务。[^franken-internals] FrankenPHP classic 模式提供接近 PHP-FPM 的服务方式，worker 模式让应用在多个请求之间保持启动状态，需要相应的生命周期集成。[^franken-classic][^franken-worker]
 
-PDO 采用同步执行模型，查询耗时直接计入所在 worker 的执行时间。短事务、合适索引和精简结果集有助于保持请求响应与 SSE 心跳及时。数据库连接按站点及 worker 管理，Redis 则采用适合协程访问和发布订阅的连接管理方式。
+无论采用哪种常驻 worker，实现常驻都不等于任意数据库或网络调用自动非阻塞。选型应结合所需应用框架、依赖行为、部署方式和运维要求。
 
-### 站点、模板与输入
+## 9. 适用场景与验证方法
 
-| 能力 | 设计与用法 |
-| --- | --- |
-| 站点组织 | 数据库连接、模板配置、缓存键及 Redis 前缀按站点区分 |
-| 模板引擎 | APCu 保存编译代码，按站点 `config.php` 设置有效期；按需编译路径在内存中完成 |
-| 关联查询 | `linker()` 批量获取关联记录，按索引和关联数量选择查询方案 |
-| 分页 | `page()` 保留页码接口，为适用的索引查询选择后端锚点和延迟取字段方案 |
-| 输入接口 | `J()`、`P()`、`G()` 分别组织 JSON、表单和路径参数 |
-| JSON | `enjson()` / `dejson()` 默认保留数字、布尔值、null 和字符串类型 |
-| 富文本 | `$this->allow()->P()` / `J()` 使用 Go 白名单净化 HTML 正文片段 |
-| Cookie | `$this->S()` / `$this->SD()` 提供框架管理的 Cookie 访问 |
-| 请求生命周期 | 框架管理请求级输出、上下文、子任务以及 `exit` / `die` |
+LowPHP 适合希望保持熟悉 PHP 开发方式，并使用集成常驻运行时的团队，典型场景包括后台系统、账户中心、多站点业务、短查询 API、SSE 通知及文件文档处理。
 
-## 7. Go 工具与 SSE 实时业务
+如果业务频繁执行慢 SQL、大量计算，或依赖许多尚未适配的阻塞组件，需要进行集成与容量设计，按负载选择独立作业进程、专用推送服务或其他运行组合。
 
-Go Core 通过本地 Unix Socket 提供工具服务。PHP 发起调用后，当前 Fiber 等待结果，worker 可以继续调度其他任务。
+业务团队验证业务正确性及组件约定，底层与运维团队在真实负载下检查吞吐量、P95/P99、错误率、worker 内存、查询耗时、SSE 心跳延迟、工具排队和数据库连接数。比较不同方案时，应统一查询、缓存状态、响应大小和资源限制。
 
-- **文件服务**：读写、追加、目录创建、重命名及文件信息查询，操作范围按站点根目录管理。
-- **图片处理**：内容校验、缩放和 WebP 编码；GIF 保留动画，SVG 经受限栅格化后生成 WebP。
-- **HTML 净化**：通过白名单策略处理业务接收的富文本。
-- **文档与通用工具**：Excel、二维码、Sqids，以及由 Go 驱动 Chromium 的 PDF 生成。
-- **任务资源管理**：按工具类型设置并发和资源额度，配合期限管理执行过程。
+## 10. 部署与分层协作
 
-SSE 使用持续 HTTP 响应推送事件，Redis Pub/Sub 负责消息分发，共享订阅 Hub 负责向对应连接转发消息。运行时处理等待、心跳、断开清理和消息服务重连，适合设备状态、账户变化和业务进度通知。
+基础环境为 PHP 8.6 NTS CLI、所需 PHP 扩展、Nginx 和本地 Go 服务。worker 规模结合 CPU、内存、站点数和数据库连接容量设置，CLI 使用 APCu 时需要相应的 CLI 配置。
 
-## 8. 与 Swoole、Workerman 的架构特点对照
+WNMP 的 lowphp 站点配置由 Nginx 处理公开静态文件，通过独立域名 Unix socket 转发业务路由，直接访问 `.php` 返回 403。部署流程由平台与运维梯队负责，业务团队围绕路由、数据和用户可见行为开展开发。
 
-三者都能承载 PHP 常驻服务，各自在运行时集成、事件循环和应用组织上具有鲜明特点。下表中 Workerman 的协程接口以官方 5.1+ 文档为参考。
+安装、站点创建、socket 权限和验收步骤见 [lowphp 部署说明](docs/lowphp.zh.md)。
 
-| 维度 | LowPHP | Swoole | Workerman |
-| --- | --- | --- | --- |
-| 定位 | PHP 8.6 应用框架、运行时与 Go 工具集成 | C/C++ 扩展提供的异步网络与协程运行时 | PHP 常驻网络服务框架 |
-| 运行基线 | PHP 8.6 NTS CLI | 按扩展版本选择匹配的 PHP 环境 | 按框架版本和驱动选择 PHP 环境 |
-| 事件循环 | 原生 Io\Poll 与自有 Fiber 调度器 | 扩展内的事件循环及调度器 | 可选择事件循环，Fiber 路径使用 Revolt，也可采用 Swoole/Swow 驱动 |
-| 任务接口 | `go()` 创建可 join 的任务句柄 | 提供协程创建、调度及同步原语 | 提供统一 Coroutine API，支持 Fiber/Swoole/Swow |
-| I/O 接入 | 通过框架协程接口明确接入调度 | 通过协程 API 和受支持 I/O 的 Runtime Hook 接入 | 按驱动选用协程接口及对应 I/O 能力 |
-| MySQL | 同步 PDO、站点与 worker 内直连复用 | 可使用受支持的 Hook 或协程数据库方案 | 可结合业务选用同步或异步数据库组件 |
-| 多核执行 | PHP 多进程 worker 与 Go 工具任务 | 多进程服务及任务机制 | 多进程 worker 与配套组件 |
-| 应用组织 | 集成 Model、模板、输入、上传和 SSE | 可组合相应的上层应用框架 | 可组合 webman 等上层应用框架 |
+## 技术参考
 
-LowPHP 的特点是以 PHP 8.6 为统一起点，把原生事件等待、业务框架与 Go 工具服务组织在一套架构中。Swoole 强调扩展级运行时集成与 I/O 协程化；Workerman 提供灵活的事件循环和组件组合方式。
+外部资料用于说明各项目自身的运行机制与 API；LowPHP 的架构与业务接口由本文说明。资料查阅日期：2026-12-01。
 
-选型可以围绕业务结构、部署偏好和团队维护方式展开。性能评价可统一查询、响应体、缓存状态、worker 数和连接设置，并结合吞吐量、P95/P99 延迟、错误率及资源占用共同分析。
-
-## 9. 适用场景
-
-LowPHP 适合以 PHP 编写业务、采用 Linux 常驻部署，并需要数据库访问、实时事件及文件工具的应用，例如：
-
-- 管理后台、账户中心和多站点业务系统。
-- 以短查询与缓存读取为主的 API 服务。
-- 使用 SSE 推送设备状态、账户变化和任务进度的平台。
-- 涉及图片上传、Excel、PDF 和二维码的业务流程。
-- 希望统一管理 PHP 运行时与本地 Go 工具的团队。
-
-从 PHP 8.6 原生能力出发，LowPHP 将业务表达、I/O 等待、多核执行和工具计算分别交给适合的层次，让架构保持直接，让业务开发保持熟悉。
-
-## 参考资料
-
-项目实现与用法：
-
-- [PHP 运行时核心](master.php)
-- [PHP PDO Model](docs/model-legacy-compatibility.md)
-- [请求、模板、输入与协程接口](docs/request-compatibility.md)
-- [协程 I/O 与上传处理](docs/async-io-uploads.md)
-- [page() 分页优化](docs/page-pagination.md)
-- [协程比较示例](examples/coroutines/coroutine.php)
-
-外部技术资料，查阅于 2026-12-01：
-
-- [PHP：I/O Polling](https://www.php.net/manual/en/book.io.php)
-- [PHP：Fibers](https://www.php.net/manual/en/language.fibers.php)
-- [Swoole：Runtime Hook](https://github.com/swoole/docs/blob/master/public/zh-cn/runtime.md)
-- [Workerman：Coroutine](https://manual.workerman.net/doc/en/coroutine/coroutine.html)
+[^php-io]: [PHP：I/O Polling](https://www.php.net/manual/en/book.io.php)。
+[^php-fibers]: [PHP：Fibers](https://www.php.net/manual/en/language.fibers.php)。
+[^guzzle]: [Guzzle：Handlers and Middleware](https://docs.guzzlephp.org/en/stable/handlers-and-middleware.html)。
+[^swoole]: [Swoole：Runtime Hook](https://github.com/swoole/docs/blob/main/public/zh-cn/runtime.md)。
+[^workerman]: [Workerman：协程与驱动](https://manual.workerman.net/doc/en/coroutine/coroutine.html)。
+[^franken-internals]: [FrankenPHP：内部架构](https://frankenphp.dev/docs/internals/)。
+[^franken-classic]: [FrankenPHP：classic 模式](https://frankenphp.dev/docs/classic/)。
+[^franken-worker]: [FrankenPHP：worker 模式](https://frankenphp.dev/docs/worker/)。
+[^php-poll-rfc]: [PHP RFC：Polling API](https://wiki.php.net/rfc/poll_api)。
+[^php-globals]: [PHP 8.6.0 源码：引擎全局访问宏](https://github.com/php/php-src/blob/php-8.6.0/Zend/zend_globals_macros.h)。
+[^php86-zts]: [PHP 8.6.0 ChangeLog：ZTS 与 TSRM 优化](https://www.php.net/ChangeLog-8.php#PHP_8_6)。
