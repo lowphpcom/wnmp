@@ -4,6 +4,7 @@
 # Website: https://wnmp.org
 # License: GNU General Public License v3.0 (GPLv3)
 # Version: 1.75
+# 2026-12-01 lowphp routing: reject PHP paths with HTTP 403 before redirects or static-file handling; PHP-FPM sites are unchanged.
 # 2026-12-01 PHP repair: always download and validate PIE, remove its cache when purging PHP, and strip Swoole loaders from restored PHP 8.6 configuration.
 # v1.75 2026-12-01 Prepare lowphp deployment: rename the PHP 8.6 installation/update label to php8.6 (lowphp), add PHP-FPM/lowphp selection to new virtual hosts, and inject per-domain Unix socket upstreams with lowphp.conf instead of enable-php.conf for both HTTP and HTTPS. Protect /low and /runtime before runtime handlers. Preserve lowphp.conf in Nginx backups and reuse an existing /home/passwd/.default without prompting or overwriting it. Nginx remains at the latest published mainline 1.31.10. English/Chinese scripts and documentation are synchronized to v1.75.
 # v1.74 2026-11-24 Nginx security update: full/standalone installations and wnmp update nginx now default to 1.31.10 in both the English and Chinese scripts. Released on 2026-11-23, 1.31.10 fixes excessive CPU usage in TLS 1.3 with ssl_early_data (CVE-2026-132779) and a separate CPU hogging issue with SSL upstream connections. The fixed stable release is 1.30.8, available by entering it manually at the upgrade prompt. Run wnmp update, then wnmp update nginx; accept 1.31.10 and verify with nginx -v. Updating the script alone does not upgrade an installed Nginx. Versioned source cache filenames, PHP defaults, extension choices and pinned security sources are unchanged. English/Chinese scripts, READMEs, website pages and release metadata are synchronized to v1.74.
@@ -2903,9 +2904,9 @@ location / {
     try_files $uri $uri/ @lowphp;
 }
 
-# PHP paths also go to the runtime, never to static source-file serving.
-location ~ [^/]\.php(/|$) {
-    proxy_pass http://$lowphp_upstream;
+# PHP paths must never execute, reach the runtime, or be downloaded as source.
+location ~* \.php(?:/|$) {
+    return 403;
 }
 
 location @lowphp {
@@ -2944,6 +2945,10 @@ wnmp_vhost_configure_runtime() {
     awk -v upstream="$upstream" '
       /^[[:space:]]*include[[:space:]]+enable-php\.conf;/ { next }
       /^[[:space:]]*server_name[[:space:]]/ {
+        # Keep this before server_name so later redirect injection cannot precede it.
+        print "    if ($uri ~* \"\\.php(?:/|$)\") {"
+        print "        return 403;"
+        print "    }"
         print
         printf "    set $lowphp_upstream %s;\n", upstream
         next

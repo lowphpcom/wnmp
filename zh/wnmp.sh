@@ -4,6 +4,7 @@
 # Website: https://wnmp.org
 # License: GNU General Public License v3.0 (GPLv3)
 # Version: 1.75
+# 2026-12-01 lowphp 路由：在跳转和静态文件处理前拦截 PHP 路径并返回 403，PHP-FPM 站点保持不变。
 # 2026-12-01 PHP 修复：每次重新下载并验证 PIE，删除 PHP 时清除 PIE 缓存，PHP 8.6 恢复备份配置后清理 Swoole 加载指令。
 # v1.75 2026-12-01 预备 lowphp 架构部署：PHP 8.6 安装/更新标识改为 php8.6 (lowphp)，新建虚拟主机新增 PHP-FPM/lowphp 菜单，HTTP/HTTPS 均按选择自动注入独立域名 Unix socket 上游及 lowphp.conf，lowphp 站点不加载 enable-php.conf。在运行模式处理规则前保护 /low 和 /runtime。Nginx 备份保留 lowphp.conf，已有 /home/passwd/.default 时直接复用，不再提示密码或覆盖文件。Nginx 继续使用当前最新主线版本 1.31.10。中英文脚本及说明文档同步更新为 v1.75。
 # v1.74 2026-11-24 Nginx 安全更新：中英文脚本的全量/独立安装和 wnmp update nginx 默认版本统一更新为 1.31.10。该版本于 2026-11-23 发布，修复 TLS 1.3 启用 ssl_early_data 时 CPU 过度消耗漏洞（CVE-2026-132779），并修复与 SSL 后端建立连接时可能持续占用 CPU 的问题。稳定分支对应修复版本为 1.30.8，可在升级提示中手动输入。已有用户先执行 wnmp update，再执行 wnmp update nginx，回车接受 1.31.10，完成后使用 nginx -v 核验；仅更新脚本不会自动升级已安装的 Nginx。源码缓存仍使用带版本号文件名，PHP 默认版本、扩展选择及安全源码固定提交保持不变。中英文脚本、README、官网页面及版本元数据统一更新为 v1.74。
@@ -2768,9 +2769,9 @@ location / {
     try_files $uri $uri/ @lowphp;
 }
 
-# PHP paths also go to the runtime, never to static source-file serving.
-location ~ [^/]\.php(/|$) {
-    proxy_pass http://$lowphp_upstream;
+# PHP 路径直接返回 403，不执行、不转发给运行时，也不作为源码下载。
+location ~* \.php(?:/|$) {
+    return 403;
 }
 
 location @lowphp {
@@ -2809,6 +2810,10 @@ wnmp_vhost_configure_runtime() {
     awk -v upstream="$upstream" '
       /^[[:space:]]*include[[:space:]]+enable-php\.conf;/ { next }
       /^[[:space:]]*server_name[[:space:]]/ {
+        # 放在 server_name 前面，避免后续注入的跳转规则优先执行。
+        print "    if ($uri ~* \"\\.php(?:/|$)\") {"
+        print "        return 403;"
+        print "    }"
         print
         printf "    set $lowphp_upstream %s;\n", upstream
         next
