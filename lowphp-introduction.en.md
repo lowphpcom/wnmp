@@ -134,9 +134,11 @@ The two waits overlap through the scheduler, and `join()` collects their results
 
 The Model handles SQL construction, parameter binding, native prepared statements, transactions and results in PHP. Resident objects reuse connections by site and worker, and an active transaction owns its connection for the transaction's lifecycle.
 
-Traditional web and API logic uses a database result set as the input to its next business step: read the data, evaluate the result, apply the rule and generate the response. LowPHP preserves this familiar PHP-FPM-style sequence through synchronous PDO and makes query execution part of the application's visible request path.
+Traditional web and API logic uses a database result set as the input to its next business step: read the data, evaluate the result, apply the rule and generate the response. Synchronous PDO and coroutine-aware database interfaces can both express this familiar application sequence.
 
-**LowPHP pairs synchronous PDO with a short-query development standard.** A worker executes the query until the database call returns, then the scheduler continues with its ready tasks. Application delivery therefore includes well-structured SQL, suitable indexes, focused transactions and appropriately sized result sets. Worker sizing and query execution quality together establish request capacity.
+**Result dependencies describe the business flow; the database client determines how its worker uses query-wait time.** A coroutine-aware client can schedule other ready work during the wait.[^workerman] LowPHP's synchronous PDO executes within the current worker until the call returns, then that worker continues its ready Fibers and SSE heartbeat work. Other workers serve requests in parallel.
+
+**LowPHP combines familiar PDO semantics, resident connection reuse, short-query standards and runtime execution budgets.** Application teams deliver well-structured SQL, suitable indexes, focused transactions and appropriately sized result sets. Runtime and operations teams configure the query budgets and worker resources that support those application targets.
 
 ### Short queries as an application delivery standard
 
@@ -151,6 +153,21 @@ Web pages and interactive APIs set query-latency targets within their response b
 | Verification | Record query duration and database access with representative data volumes and concurrency |
 
 This makes SQL quality and index design an explicit part of application engineering and acceptance. The Model and connection-reuse layer provide a consistent execution path for those queries.
+
+### Query time budgets and worker capacity
+
+The current PDO connection implementation reads `query_timeout` in seconds, with a default of **8 seconds**. It configures a session-level statement budget according to the database server:
+
+| Database | Session setting | Unit and scope |
+| --- | --- | --- |
+| MariaDB | `max_statement_time` | Seconds; applies through MariaDB's supported statement-execution rules[^mariadb-timeout] |
+| MySQL | `MAX_EXECUTION_TIME` | Milliseconds; applies to read-only `SELECT` in ordinary SQL execution[^mysql-timeout] |
+
+Database servers apply these budgets at their documented cancellation checkpoints. The deployment plan selects and sets the appropriate timeouts for connection establishment, lock waits and driver network I/O.
+
+LowPHP checks a task's deadline before a PDO call and again after it returns. The post-return deadline-expiry path closes the connection and raises `LowphpTimeout`. Database statement-timeout responses also map to `LowphpTimeout`. These checks complement the database-side execution budget.
+
+Operations coordinates ingress concurrency, worker counts, database connections and query budgets. SSE push connections and reporting jobs can use dedicated sites or process groups with settings matched to their response-time targets. Runtime verification observes worker occupancy, query duration, queueing and heartbeat timing together.
 
 ### `->cache()` amplifies reusable query results
 
@@ -250,3 +267,5 @@ The external references describe their respective runtimes and APIs. LowPHP-spec
 [^php-globals]: [PHP 8.6.0 source: engine global-access macros](https://github.com/php/php-src/blob/php-8.6.0/Zend/zend_globals_macros.h).
 [^php86-zts]: [PHP 8.6.0 ChangeLog: ZTS and TSRM optimizations](https://www.php.net/ChangeLog-8.php#PHP_8_6).
 [^mysql-explain]: [MySQL 8.4 manual: using EXPLAIN to review query execution plans](https://dev.mysql.com/doc/refman/8.4/en/using-explain.html).
+[^mysql-timeout]: [MySQL 8.4 manual: max_execution_time](https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html#sysvar_max_execution_time).
+[^mariadb-timeout]: [MariaDB: statement execution time budgets](https://mariadb.com/docs/server/ha-and-performance/optimization-and-tuning/query-optimizations/aborting-statements).

@@ -134,9 +134,11 @@ echo enjson($results);
 
 Model 在 PHP 内完成 SQL 构造、参数绑定、原生预处理、事务和结果处理。常驻对象按站点及 worker 复用连接，活动事务在其生命周期内独占连接。
 
-传统网页与 API 业务通常以数据库返回的结果集作为下一步处理的输入：读取数据、判断结果、执行规则、组织响应。LowPHP 通过同步 PDO 保留这一熟悉的 PHP-FPM 式开发顺序，将查询执行时间清晰地纳入业务请求路径。
+传统网页与 API 业务通常以数据库返回的结果集作为下一步处理的输入：读取数据、判断结果、执行规则、组织响应。同步 PDO 和协程数据库接口均可表达这一熟悉的业务顺序。
 
-**LowPHP 将同步 PDO 与短查询开发规范结合。** worker 执行查询至数据库调用返回，随后调度器继续处理就绪任务。业务交付同时包含合理的 SQL、匹配的索引、集中的事务范围和适当的结果集，worker 规模与查询执行质量共同形成请求处理容量。
+**结果集依赖描述业务流程，数据库客户端决定查询等待期间的 worker 调度方式。** 协程数据库客户端在等待期间可以调度其他就绪任务。[^workerman] LowPHP 的同步 PDO 在当前 worker 内执行至调用返回，随后该 worker 继续处理就绪的 Fiber 和 SSE 心跳；其他 worker 并行服务请求。
+
+**LowPHP 将熟悉的 PDO 语义、常驻连接复用、短查询规范与运行期执行预算组合起来。** 业务团队交付合理的 SQL、匹配的索引、集中的事务和适当的结果集，底层与运维团队配置查询预算及 worker 资源，共同落实接口响应目标。
 
 ### 将短查询作为业务交付标准
 
@@ -151,6 +153,21 @@ Model 在 PHP 内完成 SQL 构造、参数绑定、原生预处理、事务和�
 | 性能验收 | 使用具有代表性的数据规模和并发量记录查询耗时与数据库访问情况 |
 
 SQL 质量和索引设计由此成为业务开发与验收的明确组成部分，Model 和连接复用层为这些查询提供统一的执行路径。
+
+### 查询时限与 worker 容量
+
+当前 PDO 连接实现读取以秒为单位的 `query_timeout`，默认值为 **8 秒**，并按数据库类型配置会话级语句执行预算：
+
+| 数据库 | 会话设置 | 单位与适用范围 |
+| --- | --- | --- |
+| MariaDB | `max_statement_time` | 秒，按 MariaDB 支持的语句执行规则应用[^mariadb-timeout] |
+| MySQL | `MAX_EXECUTION_TIME` | 毫秒，应用于普通 SQL 执行中的只读 `SELECT`[^mysql-timeout] |
+
+数据库按各自文档约定的中止检查点应用执行预算。部署配置按连接建立、锁等待、驱动网络读写三个环节分别选择并设置对应时限。
+
+LowPHP 在发起 PDO 调用前检查任务 deadline，调用返回后再次校验。返回后的 deadline 超时路径会关闭连接并抛出 `LowphpTimeout`，数据库语句超时也映射为 `LowphpTimeout`。这些检查与数据库端的执行预算配合工作。
+
+运维团队协同配置入口并发、worker 数量、数据库连接和查询预算。SSE 推送连接与报表作业可采用专用站点或进程组，按各自响应目标设置资源；运行验收联合观察 worker 占用、查询耗时、排队和心跳时序。
 
 ### 通过 `->cache()` 扩展查询结果复用能力
 
@@ -250,3 +267,5 @@ WNMP 的 lowphp 站点配置由 Nginx 处理公开静态文件，通过独立域
 [^php-globals]: [PHP 8.6.0 源码：引擎全局访问宏](https://github.com/php/php-src/blob/php-8.6.0/Zend/zend_globals_macros.h)。
 [^php86-zts]: [PHP 8.6.0 ChangeLog：ZTS 与 TSRM 优化](https://www.php.net/ChangeLog-8.php#PHP_8_6)。
 [^mysql-explain]: [MySQL 8.4 手册：使用 EXPLAIN 检查查询执行计划](https://dev.mysql.com/doc/refman/8.4/en/using-explain.html)。
+[^mysql-timeout]: [MySQL 8.4 手册：max_execution_time](https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html#sysvar_max_execution_time)。
+[^mariadb-timeout]: [MariaDB：语句执行时间预算](https://mariadb.com/docs/server/ha-and-performance/optimization-and-tuning/query-optimizations/aborting-statements)。
