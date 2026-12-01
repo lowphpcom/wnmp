@@ -130,17 +130,48 @@ echo enjson($results);
 
 The two waits overlap through the scheduler, and `join()` collects their results. PHP worker processes provide multicore execution for application workloads. In a namespaced controller, import `lowphp` according to the project's conventions.
 
-## 5. Direct PDO queries and connection reuse
+## 5. Direct PDO queries, short-query discipline and result caching
 
-The Model handles SQL construction, parameter binding, native prepared statements, transactions and results in PHP. Resident objects reuse connections by site and worker. An active transaction owns its connection for the transaction's lifecycle.
+The Model handles SQL construction, parameter binding, native prepared statements, transactions and results in PHP. Resident objects reuse connections by site and worker, and an active transaction owns its connection for the transaction's lifecycle.
 
-PDO provides the query and transaction semantics familiar to PHP developers. **A worker executes a synchronous query until the database call returns**, then the scheduler continues processing that worker's ready tasks.
+Traditional web and API logic uses a database result set as the input to its next business step: read the data, evaluate the result, apply the rule and generate the response. LowPHP preserves this familiar PHP-FPM-style sequence through synchronous PDO and makes query execution part of the application's visible request path.
 
-Query duration forms part of the worker's request-execution time. After the call returns, the worker resumes its queued Fibers and SSE heartbeat work. Other workers serve requests in parallel. Worker sizing and query tuning jointly establish the service's processing capacity.
+**LowPHP pairs synchronous PDO with a short-query development standard.** A worker executes the query until the database call returns, then the scheduler continues with its ready tasks. Application delivery therefore includes well-structured SQL, suitable indexes, focused transactions and appropriately sized result sets. Worker sizing and query execution quality together establish request capacity.
 
-Application teams own query shape, indexes, transaction scope and result size. Runtime and operations teams configure connection budgets, timeouts, worker sizing and workload groups. Reports and long-running queries use designated job services or process groups according to their execution profile.
+### Short queries as an application delivery standard
 
-Database capacity planning counts connections across sites, workers and transaction activity. Worker counts and connection budgets are coordinated with the database's measured capacity.
+Web pages and interactive APIs set query-latency targets within their response budgets. Application teams apply those targets through the following practices:
+
+| Delivery item | Application practice |
+| --- | --- |
+| Query shape | Express precise business conditions, bind values, select relevant fields and paginate lists |
+| Index design | Match filtering, joins, ordering and query selectivity to the data-access pattern |
+| Execution plans | Use `EXPLAIN` to review index access, estimated scan size and join order[^mysql-explain] |
+| Transaction scope | Group the reads and writes required by the business operation into a focused transaction |
+| Verification | Record query duration and database access with representative data volumes and concurrency |
+
+This makes SQL quality and index design an explicit part of application engineering and acceptance. The Model and connection-reuse layer provide a consistent execution path for those queries.
+
+### `->cache()` amplifies reusable query results
+
+The Model provides `->cache()` as a chainable query-result caching method. Its default lifetime is one second; an argument sets the lifetime in seconds. The following query reuses its result for 30 seconds:
+
+```php
+$user = $this->M()
+    ->table('user')
+    ->where('id=:id AND status=?')
+    ->bind(['id' => $id, 1])
+    ->cache(30)
+    ->find();
+```
+
+Ordinary reads use APCu to serve reusable results during their cache lifetime, reducing repeated database work and supporting high-concurrency reads of popular data. Transactional reads and `FOR UPDATE` queries follow the database execution path. Application teams choose cache lifetimes and refresh policies according to the data's update frequency and freshness requirements.
+
+Initial reads, database refreshes after expiry and fresh-data queries execute the underlying SQL and index plan. Acceptance checks measure these database paths alongside cache-hit throughput and latency. This gives both the database query and its cached result a clear performance target.
+
+**SQL and indexes establish query quality; connection reuse streamlines execution setup; `->cache()` expands the reuse of popular results.** LowPHP makes these three responsibilities explicit in the application development model.
+
+Application teams own SQL, indexes, transaction scope, result size and cache policy. Runtime and operations teams configure connection budgets, timeouts, worker counts and workload groups. Reports and long-running queries use designated job services or process groups, and total connection capacity is planned across sites, workers and transaction activity.
 
 ## 6. Go Core: local tools and resource configuration
 
@@ -218,3 +249,4 @@ The external references describe their respective runtimes and APIs. LowPHP-spec
 [^php-poll-rfc]: [PHP RFC: Polling API](https://wiki.php.net/rfc/poll_api).
 [^php-globals]: [PHP 8.6.0 source: engine global-access macros](https://github.com/php/php-src/blob/php-8.6.0/Zend/zend_globals_macros.h).
 [^php86-zts]: [PHP 8.6.0 ChangeLog: ZTS and TSRM optimizations](https://www.php.net/ChangeLog-8.php#PHP_8_6).
+[^mysql-explain]: [MySQL 8.4 manual: using EXPLAIN to review query execution plans](https://dev.mysql.com/doc/refman/8.4/en/using-explain.html).
