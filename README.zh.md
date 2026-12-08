@@ -53,7 +53,7 @@ WNMP 并不是“把 Nginx + PHP + MariaDB 打成容器”，而是为了在干�
 <pre style="color:#DC2626;">chown -R www:www /home/wwwroot/站点目录</pre>
 <p style="color:#DC2626;">执行前请确认路径无误。必须完成权限组切换，网站才能正常运行。</p>
 
-## lowphp 部署支持 — WNMP v1.75（2026-12-01）
+## lowphp 部署支持 — WNMP v1.76
 
 PHP 8.6 安装和更新现显示 `php8.6 (lowphp)`。新建虚拟主机在输入域名和站点目录后，新增 **1）PHP-FPM**（默认）、**2）lowphp** 菜单。PHP-FPM 加载 `enable-php.conf`；lowphp 只加载 `lowphp.conf`，自动生成主域名独立上游，转发到 `/home/lowphp/runtime/socks/<主域名>.sock`。HTTP、证书签发成功的 HTTPS，以及签发失败回退 HTTP 均遵循所选模式。
 
@@ -62,6 +62,8 @@ PHP 8.6 安装和更新现显示 `php8.6 (lowphp)`。新建虚拟主机在输入
 生成配置、socket 权限及升级步骤见 [lowphp 部署说明](docs/lowphp.zh.md)。WNMP 负责准备 PHP 和 Nginx 接入；lowphp 应用需要另行部署并启动。
 
 ## 更新记录
+
+v1.76 2026-12-09 菜单 11 新增选项 4「升级 Mroonga 到最新版」（`wnmp update mroonga`）。每次运行都从上游下载并编译最新版 Groonga 和 Mroonga，无需输入版本号。停库前仅备份 Mroonga 表的结构和数据，备份保存在 `/home/wnmp-backups/mroonga/<时间戳>/tables.sql.gz`。脚本先重装 Groonga，再重装 Mroonga，随后启动原有 MariaDB 并核验实际加载的版本。安装或核验失败时，脚本会尝试还原升级前的引擎文件并启动 MariaDB。
 
 v1.75 2026-12-01 预备 lowphp 架构部署：PHP 8.6 安装/更新标识改为 php8.6 (lowphp)，新建虚拟主机新增 PHP-FPM/lowphp 菜单，HTTP/HTTPS 均按选择自动注入独立域名 Unix socket 上游及 lowphp.conf，lowphp 站点不加载 enable-php.conf。在运行模式处理规则前保护 /low 和 /runtime。Nginx 备份保留 lowphp.conf，已有 /home/passwd/.default 时直接复用，不再提示密码或覆盖文件。Nginx 继续使用当前最新主线版本 1.31.10。中英文脚本及说明文档同步更新为 v1.75。
 
@@ -255,6 +257,7 @@ bash wnmp.sh
 | 升级 Nginx | `wnmp update nginx` # 下一步输入目标 Nginx 版本号；已安装 phpMyAdmin 时会要求输入访问密码 |
 | 升级 PHP | `wnmp update php` # 下一步输入目标 PHP 版本号 |
 | 升级或降级 MariaDB | `wnmp update mariadb` # 全库备份后自动恢复数据、账户和权限 |
+| 单独升级 Mroonga | 菜单 11 → 4，或 `wnmp update mroonga` |
 | 修改 MariaDB root 密码 | 菜单 20 或 `wnmp mysqlpass` # 隐藏输入并二次确认，保留本地 socket 认证 |
 | 清理 | `wnmp remove` / `wnmp renginx` / `wnmp rephp` / `wnmp remariadb` / `wnmp rephpmyadmin` |
 | SSL续签 | `wnmp sshcheck` / `wnmp sshtest` |
@@ -265,6 +268,8 @@ MariaDB 全新安装和菜单 11 的组件更新统一提供 10.11、11.4、11.8
 全新安装要求设置 root 密码。更新使用现有本地管理凭据，不再要求输入密码；凭据不可用或备份失败时中止。更新前保存全库 SQL、程序、配置和停库后的数据目录，备份位于 `/home/wnmp-backups/mariadb/`。目标版本重新初始化系统表，再自动导入业务数据库、存储过程、事件、账户、角色和权限；恢复期间暂停数据库访问，失败时尝试恢复旧版本。跨版本降级遇到目标版本不支持的 SQL 或配置时会触发恢复，不直接复用新版数据文件。
 
 `mysql` 中额外定制的系统元数据（如时区表、复制配置或第三方插件/UDF）保留在完整备份中，需要单独迁移；Mroonga 会自动重新编译安装。
+
+单独升级 Mroonga 时，WNMP 每次从上游下载最新版 Groonga 和 Mroonga 源码，无需输入版本号。编译完成后，脚本仅导出 Mroonga 表的结构和数据，备份位于 `/home/wnmp-backups/mroonga/<时间戳>/tables.sql.gz`。随后暂停 MariaDB 服务，依次重装 Groonga 和 Mroonga，再启动原有的 MariaDB 并核验已加载的版本。
 
 ## 🌐 可选页脚标识
 

@@ -3,7 +3,8 @@
 # Copyright (C) 2026 wnmp.org
 # Website: https://wnmp.org
 # License: GNU General Public License v3.0 (GPLv3)
-# Version: 1.75
+# Version: 1.76
+# v1.76 2026-12-09 菜单 11 新增选项 4「升级 Mroonga 到最新版」（wnmp update mroonga）。仅备份 Mroonga 表，依次重装最新版 Groonga 和 Mroonga，启动 MariaDB 后核验实际加载的版本。
 # 2026-12-01 lowphp 路由：在跳转和静态文件处理前拦截 PHP 路径并返回 403，PHP-FPM 站点保持不变。
 # 2026-12-01 PHP 修复：每次重新下载并验证 PIE，删除 PHP 时清除 PIE 缓存，PHP 8.6 恢复备份配置后清理 Swoole 加载指令。
 # v1.75 2026-12-01 预备 lowphp 架构部署：PHP 8.6 安装/更新标识改为 php8.6 (lowphp)，新建虚拟主机新增 PHP-FPM/lowphp 菜单，HTTP/HTTPS 均按选择自动注入独立域名 Unix socket 上游及 lowphp.conf，lowphp 站点不加载 enable-php.conf。在运行模式处理规则前保护 /low 和 /runtime。Nginx 备份保留 lowphp.conf，已有 /home/passwd/.default 时直接复用，不再提示密码或覆盖文件。Nginx 继续使用当前最新主线版本 1.31.10。中英文脚本及说明文档同步更新为 v1.75。
@@ -99,7 +100,7 @@ green  " [init] WNMP one-click installer started"
 green  " [init] https://wnmp.org"
 green  " [init] Logs saved to: ${LOGFILE}"
 green  " [init] Start time: $(date '+%F %T')"
-  green  " [init] Version: 1.75"
+  green  " [init] Version: 1.76"
 green  "============================================================"
 echo
 sleep 1
@@ -125,6 +126,7 @@ usage() {
   wnmp update nginx  # 升级 Nginx，下一步输入版本号
   wnmp update php    # 升级 PHP，下一步输入版本号
   wnmp update mariadb # 升降级 MariaDB，全库备份后自动恢复
+  wnmp update mroonga # 仅备份 Mroonga 表，再安装最新版 Groonga 和 Mroonga
   wnmp mysqlpass     # 修改 MariaDB root 密码
   wnmp remove        # 卸载
   wnmp renginx       # 卸载nginx
@@ -455,19 +457,21 @@ upgrade_components_menu() {
   1) 升级或降级 Nginx                  (wnmp update nginx)
   2) 升级或降级 PHP                    (wnmp update php)
   3) 升级或降级 MariaDB                (wnmp update mariadb)
+  4) 升级 Mroonga 到最新版            (wnmp update mroonga)
   0) 返回
 UPGRADE_MENU
     echo
     local choice=""
     if [[ -r /dev/tty ]]; then
-      read -rp "请选择 [0-3]: " choice </dev/tty || true
+      read -rp "请选择 [0-4]: " choice </dev/tty || true
     else
-      read -rp "请选择 [0-3]: " choice || true
+      read -rp "请选择 [0-4]: " choice || true
     fi
     case "${choice}" in
       1) wnmp_update nginx; exit 0 ;;
       2) wnmp_update php; exit 0 ;;
       3) wnmp_update mariadb; exit 0 ;;
+      4) wnmp_update mroonga; exit $? ;;
       0) return 0 ;;
       *) echo "[setup] 无效选择: ${choice}" ;;
     esac
@@ -4846,6 +4850,36 @@ if grep -qi "microsoft" /proc/version 2>/dev/null; then
 fi
 
 
+wnmp_install_groonga_build_deps() {
+  apt-get update -y || true
+  apt-get install -y \
+    build-essential cmake ninja-build pkg-config \
+    liblz4-dev libzstd-dev libxxhash-dev \
+    libevent-dev libpcre2-dev libonig-dev libmsgpack-dev \
+    libmecab-dev mecab-ipadic-utf8 libssl-dev zlib1g-dev
+}
+
+wnmp_build_groonga() {
+  local source="$1" build="$2"
+  shift 2
+  cmake -S "$source" -B "$build" -G Ninja --preset=release-maximum \
+    -DGRN_WITH_MRUBY=OFF -DGRN_WITH_APACHE_ARROW=OFF "$@" || return 1
+  cmake --build "$build" -j"$(nproc)"
+}
+
+wnmp_build_mroonga() {
+  local source="$1" build="$2" mariadb_version="$3"
+  shift 3
+  cmake -S "$source" -B "$build" -G Ninja \
+    -DMRN_DEFAULT_TOKENIZER=TokenBigramSplitSymbolAlphaDigit \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr/local/mroonga \
+    -DMYSQL_BUILD_DIR="$WNMPDIR/mariadb-$mariadb_version/build" \
+    -DMYSQL_CONFIG=/usr/local/mariadb/bin/mysql_config \
+    -DMYSQL_SOURCE_DIR="$WNMPDIR/mariadb-$mariadb_version" "$@" || return 1
+  cmake --build "$build" -j"$(nproc)"
+}
+
 install_mroonga() {
   
   local _err=0
@@ -4889,14 +4923,7 @@ install_mroonga() {
   ldconfig || true
 
   echo "[mroonga] install build deps..."
-  apt-get update -y || true
-
-  apt-get install -y \
-    build-essential cmake ninja-build pkg-config \
-    liblz4-dev libzstd-dev libxxhash-dev \
-    libevent-dev libpcre2-dev libonig-dev libmsgpack-dev \
-    libmecab-dev mecab-ipadic-utf8 \
-    libssl-dev zlib1g-dev || { echo "[mroonga][ERROR] build deps install failed"; return 1; }
+  wnmp_install_groonga_build_deps || { echo "[mroonga][ERROR] build deps install failed"; return 1; }
 
   cd "$WNMPDIR" || return 1
 
@@ -4918,12 +4945,7 @@ install_mroonga() {
   echo "[mroonga] build & install groonga..."
   cd "$GROONGA_SRC" || return 1
   rm -rf "$GROONGA_BUILD"
-  cmake -S . -B "$GROONGA_BUILD" -G Ninja \
-    -DGRN_WITH_MRUBY=OFF \
-    -DGRN_WITH_APACHE_ARROW=OFF \
-    --preset=release-maximum || { echo "[mroonga][ERROR] groonga cmake failed"; return 1; }
-
-  cmake --build "$GROONGA_BUILD" -j"$(nproc)" || { echo "[mroonga][ERROR] groonga build failed"; return 1; }
+  wnmp_build_groonga "$GROONGA_SRC" "$GROONGA_BUILD" || { echo "[mroonga][ERROR] groonga build failed"; return 1; }
   cmake --install "$GROONGA_BUILD" || { echo "[mroonga][ERROR] groonga install failed"; return 1; }
   ldconfig || true
 
@@ -4976,20 +4998,8 @@ install_mroonga() {
   fi
 
   rm -rf "$MROONGA_BUILD"
-  cmake \
-    -S . \
-    -B "$MROONGA_BUILD" \
-    -GNinja \
-    -DGRN_LIBRARIES="$GRN_LIB" \
-    -DMRN_DEFAULT_TOKENIZER=TokenBigramSplitSymbolAlphaDigit \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_INSTALL_PREFIX=/usr/local/mroonga \
-    -DMYSQL_BUILD_DIR="$WNMPDIR/mariadb-$mariadb_version/build" \
-    -DMYSQL_CONFIG=/usr/local/mariadb/bin/mysql_config \
-    -DMYSQL_SOURCE_DIR="$WNMPDIR/mariadb-$mariadb_version" || {
-      echo "[mroonga][ERROR] mroonga cmake failed"; return 1; }
-
-  cmake --build "$MROONGA_BUILD" -j"$(nproc)" || { echo "[mroonga][ERROR] mroonga build failed"; return 1; }
+  wnmp_build_mroonga "$MROONGA_SRC" "$MROONGA_BUILD" "$mariadb_version" \
+    -DGRN_LIBRARIES="$GRN_LIB" || { echo "[mroonga][ERROR] mroonga build failed"; return 1; }
   cmake --install "$MROONGA_BUILD" || { echo "[mroonga][ERROR] mroonga install failed"; return 1; }
 
   echo "[mroonga] run install.sql..."
@@ -6053,6 +6063,178 @@ wnmp_cleanup_mariadb_orphan_anonymous_accounts() {
   fi
 }
 
+wnmp_dump_mroonga_tables() (
+  local tables schema table
+  tables="$(wnmp_mariadb_sql "
+    SELECT HEX(TABLE_SCHEMA), HEX(TABLE_NAME)
+    FROM information_schema.TABLES
+    WHERE ENGINE = 'Mroonga'
+      AND TABLE_SCHEMA NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')
+    ORDER BY TABLE_SCHEMA, TABLE_NAME")" || return 1
+
+  # Hex encoding keeps tabs, newlines and other identifier characters intact.
+  printf 'SET NAMES utf8mb4;\n' || return 1
+  while IFS=$'\t' read -r schema table; do
+    [[ -n "$schema" ]] || continue
+    printf -v schema '%b' "$(sed 's/../\\x&/g' <<< "$schema")"
+    printf -v table '%b' "$(sed 's/../\\x&/g' <<< "$table")"
+    printf 'USE `%s`;\n' "${schema//\`/\`\`}" || return 1
+    wnmp_mariadb_dump --skip-lock-tables --skip-triggers --hex-blob \
+      --default-character-set=utf8mb4 -- "$schema" "$table" || return 1
+  done <<< "$tables"
+)
+
+wnmp_update_mroonga() (
+  local update_lock_fd stage backup='' stopped=0 deploying=0 committed=0
+  local mariadb_version plugin_dir basedir component url expected_mroonga expected_groonga loaded
+  local lock_pid='' lock_in='' lock_out='' ready current path
+  local groonga_pc
+
+  set -o pipefail
+  exec {update_lock_fd}>/run/lock/wnmp-mariadb-update.lock || return 1
+  if ! flock -n "$update_lock_fd"; then
+    echo '[mroonga][ERROR] 另一个 MariaDB 或 Mroonga 升级正在运行。' >&2
+    return 1
+  fi
+  mariadb_version="$(wnmp_current_mariadb_version)" || {
+    echo '[mroonga][ERROR] 无法使用本地管理凭据连接 MariaDB。' >&2
+    return 1
+  }
+  wnmp_verify_mariadb_install "$mariadb_version" || return 1
+  basedir="$(wnmp_mariadb_sql 'SELECT @@basedir')" || return 1
+  plugin_dir="$(wnmp_mariadb_sql 'SELECT @@plugin_dir')" || return 1
+  plugin_dir="${plugin_dir%/}"
+  if [[ "${basedir%/}" != /usr/local/mariadb || "$plugin_dir" != /usr/local/mariadb/* ||
+        ! -f "$plugin_dir/ha_mroonga.so" || ! -d "$WNMPDIR/mariadb-$mariadb_version/build" ||
+        -e /run/systemd/system/mariadb.service.d/wnmp-update.conf ]]; then
+    echo '[mroonga][ERROR] 升级需要 WNMP 的 Mroonga 插件、MariaDB 编译文件和正常的服务配置。' >&2
+    return 1
+  fi
+
+  stage="$(mktemp -d "$WNMPDIR/.mroonga-update.XXXXXX")" || return 1
+  _wnmp_mroonga_unlock() {
+    if [[ -n "$lock_in" ]]; then exec {lock_in}>&-; lock_in=''; fi
+    if [[ -n "$lock_out" ]]; then exec {lock_out}<&-; lock_out=''; fi
+    if [[ -n "$lock_pid" ]]; then kill "$lock_pid" 2>/dev/null || true; wait "$lock_pid" 2>/dev/null || true; lock_pid=''; fi
+  }
+  _wnmp_mroonga_cleanup() {
+    local status="$1" recovered=1
+    _wnmp_mroonga_unlock
+    if (( stopped && ! committed )); then
+      if (( deploying )); then
+        echo '[mroonga] 正在恢复升级前的引擎文件。' >&2
+        systemctl stop mariadb &&
+          (cd / && xargs -0 -r rm -f -- < "$stage/new-files") &&
+          tar --unlink-first -xf "$stage/previous-files.tar" -C / && ldconfig || recovered=0
+      fi
+      if (( ! recovered )) || ! systemctl start mariadb || ! wnmp_wait_mariadb ||
+         ! wnmp_verify_mariadb_install "$mariadb_version"; then
+        echo "[mroonga][ERROR] 自动恢复失败。引擎文件位于 $stage，SQL 备份位于 $backup。" >&2
+        return "$status"
+      fi
+    fi
+    if [[ -n "$backup" ]]; then rm -f -- "$backup/tables.sql.gz.part"; fi
+    rm -rf -- "$stage"
+    return "$status"
+  }
+  trap '_wnmp_mroonga_cleanup $?' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+
+  for component in groonga mroonga; do
+    url="https://packages.groonga.org/source/$component/$component-latest.tar.gz"
+    mkdir "$stage/$component" || return 1
+    if ! download_with_mirrors "$url" "$stage/$component.tar.gz" "$component" ||
+       ! tar -xzf "$stage/$component.tar.gz" --strip-components=1 -C "$stage/$component"; then
+      echo "[mroonga][ERROR] 无法准备最新版 $component 源码包。" >&2
+      return 1
+    fi
+  done
+  wnmp_install_groonga_build_deps || return 1
+  wnmp_build_groonga "$stage/groonga" "$stage/groonga-build" \
+    -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_INSTALL_LIBDIR=lib \
+    -DCMAKE_INSTALL_RPATH=/usr/local/lib || return 1
+  DESTDIR="$stage/files" cmake --install "$stage/groonga-build" || return 1
+  groonga_pc="$stage/files/usr/local/lib/pkgconfig"
+  expected_groonga="$(PKG_CONFIG_PATH="$groonga_pc" pkg-config --modversion groonga)" || return 1
+  expected_mroonga="$(< "$stage/mroonga/version_full")" || return 1
+
+  # Compile against the staged Groonga headers and library. Resolve the same
+  # library in /usr/local/lib after installation, even with distro packages present.
+  PKG_CONFIG_PATH="$groonga_pc${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
+    PKG_CONFIG_SYSROOT_DIR="$stage/files" \
+    wnmp_build_mroonga "$stage/mroonga" "$stage/mroonga-build" "$mariadb_version" \
+      "-DMYSQL_PLUGIN_DIR=$plugin_dir" -DCMAKE_INSTALL_RPATH=/usr/local/lib || return 1
+  DESTDIR="$stage/files" cmake --install "$stage/mroonga-build" || return 1
+  [[ -s "$stage/files$plugin_dir/ha_mroonga.so" ]] || return 1
+
+  # Keep temporary copies of replaced files for rollback. Persist only the
+  # Mroonga table dump beneath /home/wnmp-backups.
+  (cd "$stage/files" && find usr/local \( -type f -o -type l \) -print0) > "$stage/files-list" || return 1
+  while IFS= read -r -d '' path; do
+    if [[ -d "/$path" && ! -L "/$path" ]]; then
+      echo "[mroonga][ERROR] 引擎文件无法覆盖现有目录: /$path" >&2
+      return 1
+    fi
+    if [[ -e "/$path" || -L "/$path" ]]; then
+      printf '%s\0' "$path" >> "$stage/old-files" || return 1
+    else
+      printf '%s\0' "$path" >> "$stage/new-files" || return 1
+    fi
+  done < "$stage/files-list"
+  touch "$stage/old-files" "$stage/new-files" || return 1
+  tar -cf "$stage/previous-files.tar" -C / --null -T "$stage/old-files" || return 1
+  (umask 077; mkdir -p /home/wnmp-backups/mroonga) || return 1
+  backup="$(mktemp -d "/home/wnmp-backups/mroonga/$(date +%Y%m%d_%H%M%S).XXXXXX")" || return 1
+
+  coproc WNMP_MROONGA_LOCK {
+    exec /usr/local/mariadb/bin/mariadb --user=root --protocol=SOCKET --connect-timeout=5 \
+      --batch --skip-column-names --unbuffered --skip-reconnect
+  }
+  lock_pid="$WNMP_MROONGA_LOCK_PID"
+  exec {lock_in}>&"${WNMP_MROONGA_LOCK[1]}" || return 1
+  exec {lock_out}<&"${WNMP_MROONGA_LOCK[0]}" || return 1
+  printf "FLUSH TABLES WITH READ LOCK;\nSELECT CONCAT('WNMP_LOCKED:', CONNECTION_ID());\n" >&"$lock_in" || return 1
+  if ! read -r -t 60 ready <&"$lock_out" || [[ "$ready" != WNMP_LOCKED:* ]]; then
+    echo '[mroonga][ERROR] 无法为备份锁定数据表。' >&2
+    return 1
+  fi
+  if ! wnmp_dump_mroonga_tables | gzip -c > "$backup/tables.sql.gz.part" ||
+     ! gzip -t "$backup/tables.sql.gz.part"; then
+    echo '[mroonga][ERROR] Mroonga 表备份失败。' >&2
+    return 1
+  fi
+  printf "SELECT CONCAT('WNMP_LOCKED:', CONNECTION_ID());\n" >&"$lock_in" || return 1
+  if ! read -r -t 10 current <&"$lock_out" || [[ "$current" != "$ready" ]]; then
+    echo '[mroonga][ERROR] 备份锁的连接已断开。' >&2
+    return 1
+  fi
+  mv -- "$backup/tables.sql.gz.part" "$backup/tables.sql.gz" || return 1
+
+  stopped=1
+  systemctl stop mariadb || return 1
+  _wnmp_mroonga_unlock
+  deploying=1
+  # Install Groonga first, then the plugin and its SQL files.
+  for component in groonga mroonga; do
+    DESTDIR='' cmake --install "$stage/$component-build" || return 1
+  done
+  ldconfig || return 1
+  systemctl start mariadb || return 1
+  wnmp_wait_mariadb || return 1
+  wnmp_verify_mariadb_install "$mariadb_version" || return 1
+  loaded="$(wnmp_mariadb_sql "SHOW GLOBAL VARIABLES WHERE Variable_name IN ('mroonga_libgroonga_version','mroonga_version')")" || return 1
+  if ! grep -Fxq $'mroonga_libgroonga_version\t'"$expected_groonga" <<< "$loaded" ||
+     ! grep -Fxq $'mroonga_version\t'"$expected_mroonga" <<< "$loaded"; then
+    echo "[mroonga][ERROR] MariaDB 未加载预期版本 Groonga $expected_groonga 和 Mroonga $expected_mroonga。" >&2
+    return 1
+  fi
+  wnmp_mariadb_client < /usr/local/mroonga/share/mroonga/update.sql || return 1
+  committed=1
+  echo "[mroonga] 升级完成。Groonga $expected_groonga，Mroonga $expected_mroonga。"
+  echo "[mroonga] 表备份位于 $backup/tables.sql.gz"
+)
+
 wnmp_update_mariadb() (
   set -o pipefail
   local mariadb_version="${1:-}" old_version backup='' stage='' switched=0 committed=0 stopped=0
@@ -6619,8 +6801,8 @@ wnmp_update() {
       wnmp_self_update "$target"
       return $?
       ;;
-    nginx|php|mariadb) ;;
-    *) echo "用法：wnmp update [nginx|php|mariadb|force]"; return 1 ;;
+    nginx|php|mariadb|mroonga) ;;
+    *) echo "用法：wnmp update [nginx|php|mariadb|mroonga|force]"; return 1 ;;
   esac
 
   trap 'wnmp_update_cleanup_proxy' EXIT
@@ -6630,6 +6812,7 @@ wnmp_update() {
     nginx) wnmp_update_nginx ;;
     php) wnmp_update_php ;;
     mariadb) wnmp_update_mariadb ;;
+    mroonga) wnmp_update_mroonga ;;
   esac
 }
 cf() {

@@ -57,7 +57,7 @@ Therefore, WNMP is recommended for use on KVM virtual machines, cloud servers, o
 <pre style="color:#DC2626;">chown -R www:www /home/wwwroot/your-site</pre>
 <p style="color:#DC2626;">Confirm that the path is correct before running the command. The ownership change must be applied for the site to run normally.</p>
 
-## lowphp Deployment — WNMP v1.75 (2026-12-01)
+## lowphp Deployment — WNMP v1.76
 
 PHP 8.6 installation and update now display `php8.6 (lowphp)`. New virtual hosts offer **1) PHP-FPM** (default) and **2) lowphp** after the domain and web-root prompts. PHP-FPM includes `enable-php.conf`; lowphp includes only `lowphp.conf`, creates a named upstream for the primary domain, and forwards requests through `/home/lowphp/runtime/socks/<primary-domain>.sock`. The selection applies to HTTP, successful HTTPS issuance and certificate-failure fallback.
 
@@ -66,6 +66,8 @@ The `/low` and `/runtime` directory-denial rule now precedes runtime handlers. N
 See the [lowphp deployment guide](docs/lowphp.md) for the generated configuration, socket permissions and upgrade steps. WNMP prepares PHP and Nginx integration; deploy and start the lowphp application separately.
 
 ## Update Log
+
+v1.76 2026-12-09 Add an independent Mroonga upgrade in menu 11, option 4 (`wnmp update mroonga`). Each run downloads and builds the latest upstream Groonga and Mroonga without a version prompt. Before stopping MariaDB, WNMP backs up only the Mroonga table definitions and rows to `/home/wnmp-backups/mroonga/<timestamp>/tables.sql.gz`. WNMP reinstalls Groonga first, then Mroonga, and restarts the existing MariaDB server to verify the loaded versions. If installation or verification fails, WNMP attempts to restore the previous engine files and restart MariaDB.
 
 v1.75 2026-12-01 Prepare lowphp deployment: rename the PHP 8.6 installation/update label to php8.6 (lowphp), add PHP-FPM/lowphp selection to new virtual hosts, and inject per-domain Unix socket upstreams with lowphp.conf instead of enable-php.conf for both HTTP and HTTPS. Protect /low and /runtime before runtime handlers. Preserve lowphp.conf in Nginx backups and reuse an existing /home/passwd/.default without prompting or overwriting it. Nginx remains at the latest published mainline 1.31.10. English/Chinese scripts and documentation are synchronized to v1.75.
 
@@ -263,6 +265,7 @@ Please execute commands using the root account on a completely clean system.
 | Update Nginx | `wnmp update nginx` # If phpMyAdmin is installed, enter its access password |
 | Update PHP | `wnmp update php` # Then enter the target PHP version |
 | Upgrade or downgrade MariaDB | `wnmp update mariadb` # Full backup followed by automatic data, account and grant restoration |
+| Upgrade Mroonga independently | Menu 11 → 4, or `wnmp update mroonga` |
 | Change MariaDB root password | Menu 20 or `wnmp mysqlpass` # Hidden input with confirmation; keeps local socket authentication |
 | Cleanup | `wnmp remove` / `wnmp renginx` / `wnmp rephp` / `wnmp remariadb` / `wnmp rephpmyadmin` |
 | SSL Renewal | `wnmp sshcheck` / `wnmp sshtest`  |
@@ -273,6 +276,8 @@ Fresh MariaDB installations and component updates in menu 11 offer the same seri
 Fresh installations require a root password. Updates use existing local administrative credentials without another password prompt, and stop if authentication or backup fails. Full SQL, program, configuration and stopped-server data backups are retained in `/home/wnmp-backups/mariadb/`. The target version initializes its own system tables, then restores application databases, routines, events, accounts, roles and grants automatically. Database access is paused during restoration. Failed updates attempt to restore the previous version, including when a downgrade encounters unsupported SQL or configuration. Newer database files are not opened directly by an older server.
 
 Custom system metadata in `mysql` (such as time zone tables, replication settings or third-party plugins/UDFs) remains in the full backup and requires separate migration; Mroonga is rebuilt automatically.
+
+An independent Mroonga upgrade downloads the latest upstream Groonga and Mroonga source archives on every run without asking for a version. After compiling both, WNMP dumps only the Mroonga table definitions and rows to `/home/wnmp-backups/mroonga/<timestamp>/tables.sql.gz`. It then stops MariaDB, reinstalls Groonga followed by Mroonga, and starts the existing MariaDB server to verify the loaded versions.
 
 ## 🌐 Optional Footer Badge
 

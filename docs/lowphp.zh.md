@@ -1,6 +1,6 @@
-# WNMP v1.75 lowphp 部署说明
+# WNMP v1.76 lowphp 部署说明
 
-[English](lowphp.md) · 首次发布 · 2026-12-01
+[English](lowphp.md) · 更新于 2026-12-09
 
 WNMP 为 lowphp 应用提供 PHP 8.6 和 Nginx 接入环境。Nginx 负责 HTTPS、静态文件和请求转发，lowphp 应用通过 Unix socket 提供常驻服务。应用使用自身的启动器部署并启动。
 
@@ -16,7 +16,7 @@ WNMP 为 lowphp 应用提供 PHP 8.6 和 Nginx 接入环境。Nginx 负责 HTTPS
 wnmp install
 ```
 
-选择 `php8.6 (lowphp)`，并安装 Nginx。WNMP v1.75 默认提供 PHP 8.6.0 和 Nginx 1.31.10，其他组件按应用需求选择。
+选择 `php8.6 (lowphp)`，并安装 Nginx。WNMP v1.76 默认提供 PHP 8.6.0 和 Nginx 1.31.10，其他组件按应用需求选择。
 
 也可以分别安装组件：
 
