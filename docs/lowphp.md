@@ -1,6 +1,6 @@
-# lowphp deployment with WNMP v1.76
+# lowphp deployment with WNMP v1.77
 
-[中文说明](lowphp.zh.md) · Updated 2026-12-09
+[中文说明](lowphp.zh.md) · Updated 2026-12-10
 
 WNMP provides PHP 8.6 and Nginx integration for lowphp applications. Nginx handles HTTPS, static files and request forwarding; the lowphp application runs as a resident service on a Unix socket. Deploy and start the application using its own launcher.
 
@@ -16,7 +16,7 @@ For a complete stack installation, run:
 wnmp install
 ```
 
-Choose `php8.6 (lowphp)` and install Nginx. WNMP v1.76 defaults to PHP 8.6.0 and Nginx 1.31.10. Other components can be selected according to the application requirements.
+Choose `php8.6 (lowphp)` and install Nginx. WNMP v1.77 defaults to PHP 8.6.0 and Nginx 1.31.11. Other components can be selected according to the application requirements.
 
 Components can also be installed separately:
 

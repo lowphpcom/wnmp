@@ -3,7 +3,8 @@
 # Copyright (C) 2026 wnmp.org
 # Website: https://wnmp.org
 # License: GNU General Public License v3.0 (GPLv3)
-# Version: 1.76
+# Version: 1.77
+# v1.77 2026-12-10 全新安装、单独安装 Nginx 和 wnmp update nginx 现默认使用 Nginx 1.31.11。该版本的 6 项安全修复见 Nginx 官方更新说明 https://nginx.org/en/CHANGES
 # v1.76 2026-12-09 菜单 11 新增选项 4「升级 Mroonga 到最新版」（wnmp update mroonga）。仅备份 Mroonga 表，依次重装最新版 Groonga 和 Mroonga，启动 MariaDB 后核验实际加载的版本。
 # 2026-12-01 lowphp 路由：在跳转和静态文件处理前拦截 PHP 路径并返回 403，PHP-FPM 站点保持不变。
 # 2026-12-01 PHP 修复：每次重新下载并验证 PIE，删除 PHP 时清除 PIE 缓存，PHP 8.6 恢复备份配置后清理 Swoole 加载指令。
@@ -100,7 +101,7 @@ green  " [init] WNMP one-click installer started"
 green  " [init] https://wnmp.org"
 green  " [init] Logs saved to: ${LOGFILE}"
 green  " [init] Start time: $(date '+%F %T')"
-  green  " [init] Version: 1.76"
+  green  " [init] Version: 1.77"
 green  "============================================================"
 echo
 sleep 1
@@ -5454,7 +5455,7 @@ wnmp_update_nginx() {
   old_nginx_version="$(wnmp_current_nginx_version)"
   echo "[update] 当前 Nginx 版本：${old_nginx_version}"
 
-  nginx_version="$(wnmp_read_update_version "Nginx" "1.31.10")" || return 1
+  nginx_version="$(wnmp_read_update_version "Nginx" "1.31.11")" || return 1
   local nginx_tar="nginx-${nginx_version}.tar.gz"
   local nginx_dir="nginx-${nginx_version}"
   local nginx_url="https://nginx.org/download/${nginx_tar}"
@@ -8079,7 +8080,7 @@ case "$choosenginx" in
 
     
 
-    nginx_version="1.31.10"
+    nginx_version="1.31.11"
     nginx_tar="nginx-${nginx_version}.tar.gz"
     if [ ! -f "$WNMPDIR/$nginx_tar" ]; then
       rm -rf nginx

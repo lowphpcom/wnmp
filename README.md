@@ -57,15 +57,17 @@ Therefore, WNMP is recommended for use on KVM virtual machines, cloud servers, o
 <pre style="color:#DC2626;">chown -R www:www /home/wwwroot/your-site</pre>
 <p style="color:#DC2626;">Confirm that the path is correct before running the command. The ownership change must be applied for the site to run normally.</p>
 
-## lowphp Deployment — WNMP v1.76
+## lowphp Deployment — WNMP v1.77
 
 PHP 8.6 installation and update now display `php8.6 (lowphp)`. New virtual hosts offer **1) PHP-FPM** (default) and **2) lowphp** after the domain and web-root prompts. PHP-FPM includes `enable-php.conf`; lowphp includes only `lowphp.conf`, creates a named upstream for the primary domain, and forwards requests through `/home/lowphp/runtime/socks/<primary-domain>.sock`. The selection applies to HTTP, successful HTTPS issuance and certificate-failure fallback.
 
-The `/low` and `/runtime` directory-denial rule now precedes runtime handlers. Nginx backups preserve `lowphp.conf`. If `/home/passwd/.default` already exists, Nginx installation/update and phpMyAdmin setup reuse it without prompting for or overwriting the password. A missing file still requires a new password when phpMyAdmin is installed. Nginx remains at the latest published mainline version, **1.31.10**.
+The `/low` and `/runtime` directory-denial rule now precedes runtime handlers. Nginx backups preserve `lowphp.conf`. If `/home/passwd/.default` already exists, Nginx installation/update and phpMyAdmin setup reuse it without prompting for or overwriting the password. A missing file still requires a new password when phpMyAdmin is installed. The default Nginx version is **1.31.11**.
 
 See the [lowphp deployment guide](docs/lowphp.md) for the generated configuration, socket permissions and upgrade steps. WNMP prepares PHP and Nginx integration; deploy and start the lowphp application separately.
 
 ## Update Log
+
+v1.77 2026-12-10 Nginx security update. Full installations, standalone Nginx installations and `wnmp update nginx` now default to Nginx 1.31.11. Nginx released this mainline version on 2026-12-09 with six security fixes covering request-body handling (CVE-2026-137663), TLS 1.3 keepalive (CVE-2026-141128), `underscores_in_headers` (CVE-2026-141132), memory disclosure via `$document_root` (CVE-2026-141133), HTTP/3 with OCSP (CVE-2026-141135) and MP4 processing (CVE-2026-141138). It also fixes HTTP/2 flow control and includes resolver and HTTP/3 fixes and improvements. Existing installations can run `wnmp update`, then `wnmp update nginx`, press Enter to select 1.31.11, and verify with `nginx -v`. [Official Nginx changelog](https://nginx.org/en/CHANGES)
 
 v1.76 2026-12-09 Add an independent Mroonga upgrade in menu 11, option 4 (`wnmp update mroonga`). Each run downloads and builds the latest upstream Groonga and Mroonga without a version prompt. Before stopping MariaDB, WNMP backs up only the Mroonga table definitions and rows to `/home/wnmp-backups/mroonga/<timestamp>/tables.sql.gz`. WNMP reinstalls Groonga first, then Mroonga, and restarts the existing MariaDB server to verify the loaded versions. If installation or verification fails, WNMP attempts to restore the previous engine files and restart MariaDB.
 
@@ -200,7 +202,7 @@ It’s designed for **small to medium websites, edge nodes, and private deployme
 ## ✨ Core Features
 
 - **Ready-to-Use Web Runtime**  
-  Compiles Nginx 1.31.10 with `dav-ext`, `http2`, and `stream` modules.
+  Compiles Nginx 1.31.11 with `dav-ext`, `http2`, and `stream` modules.
   Supports PHP 8.2–8.6 (PHP 8.6 has no Swoole) and MariaDB 10.6 / 10.11 / 11.8.
 
 - **Kernel & Network Optimization**  

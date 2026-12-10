@@ -53,15 +53,17 @@ WNMP 并不是“把 Nginx + PHP + MariaDB 打成容器”，而是为了在干�
 <pre style="color:#DC2626;">chown -R www:www /home/wwwroot/站点目录</pre>
 <p style="color:#DC2626;">执行前请确认路径无误。必须完成权限组切换，网站才能正常运行。</p>
 
-## lowphp 部署支持 — WNMP v1.76
+## lowphp 部署支持 — WNMP v1.77
 
 PHP 8.6 安装和更新现显示 `php8.6 (lowphp)`。新建虚拟主机在输入域名和站点目录后，新增 **1）PHP-FPM**（默认）、**2）lowphp** 菜单。PHP-FPM 加载 `enable-php.conf`；lowphp 只加载 `lowphp.conf`，自动生成主域名独立上游，转发到 `/home/lowphp/runtime/socks/<主域名>.sock`。HTTP、证书签发成功的 HTTPS，以及签发失败回退 HTTP 均遵循所选模式。
 
-`/low`、`/runtime` 的目录禁止访问规则放在运行模式处理规则之前。Nginx 备份保留 `lowphp.conf`。只要已有 `/home/passwd/.default`，Nginx 安装/更新及 phpMyAdmin 设置就直接复用，不再询问密码或覆盖文件；没有该文件且安装了 phpMyAdmin 时仍须设置密码。Nginx 继续采用当前最新主线版本 **1.31.10**。
+`/low`、`/runtime` 的目录禁止访问规则放在运行模式处理规则之前。Nginx 备份保留 `lowphp.conf`。只要已有 `/home/passwd/.default`，Nginx 安装/更新及 phpMyAdmin 设置就直接复用，不再询问密码或覆盖文件；没有该文件且安装了 phpMyAdmin 时仍须设置密码。Nginx 默认版本为 **1.31.11**。
 
 生成配置、socket 权限及升级步骤见 [lowphp 部署说明](docs/lowphp.zh.md)。WNMP 负责准备 PHP 和 Nginx 接入；lowphp 应用需要另行部署并启动。
 
 ## 更新记录
+
+v1.77 2026-12-10 Nginx 安全更新。全新安装、单独安装 Nginx 和 `wnmp update nginx` 现默认使用 Nginx 1.31.11。Nginx 于 2026-12-09 发布该主线版本，修复 6 个安全问题，涉及请求体处理（CVE-2026-137663）、TLS 1.3 长连接（CVE-2026-141128）、`underscores_in_headers`（CVE-2026-141132）、`$document_root` 内存泄露（CVE-2026-141133）、HTTP/3 结合 OCSP 使用（CVE-2026-141135）及 MP4 处理（CVE-2026-141138）。该版本还修复了 HTTP/2 流量控制问题，并包含解析器和 HTTP/3 的修复与改进。已有用户先执行 `wnmp update`，再执行 `wnmp update nginx`，回车选择 1.31.11，完成后用 `nginx -v` 核验。 [Nginx 官方更新说明](https://nginx.org/en/CHANGES)
 
 v1.76 2026-12-09 菜单 11 新增选项 4「升级 Mroonga 到最新版」（`wnmp update mroonga`）。每次运行都从上游下载并编译最新版 Groonga 和 Mroonga，无需输入版本号。停库前仅备份 Mroonga 表的结构和数据，备份保存在 `/home/wnmp-backups/mroonga/<时间戳>/tables.sql.gz`。脚本先重装 Groonga，再重装 Mroonga，随后启动原有 MariaDB 并核验实际加载的版本。安装或核验失败时，脚本会尝试还原升级前的引擎文件并启动 MariaDB。
 
@@ -198,7 +200,7 @@ v1.01 支持swoole最新版本 例如6.2.0-dev 安装部署在PHP8.5，官网和
 ## ✨ 核心特性
 
 - **即装即用的 Web 运行环境**  
-  编译安装 Nginx 1.31.10（含 dav-ext/http2/stream 模块），支持 PHP 8.2–8.6（PHP 8.6 没有 Swoole）与 MariaDB 10.6 / 10.11 / 11.8。
+  编译安装 Nginx 1.31.11（含 dav-ext/http2/stream 模块），支持 PHP 8.2–8.6（PHP 8.6 没有 Swoole）与 MariaDB 10.6 / 10.11 / 11.8。
 
 - **内核 / 网络调优**  
   启用 BBR/FQ，优化 `somaxconn` 与文件句柄，关闭 THP，自动写入 sysctl 与 limits。

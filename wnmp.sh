@@ -3,7 +3,8 @@
 # Copyright (C) 2026 wnmp.org
 # Website: https://wnmp.org
 # License: GNU General Public License v3.0 (GPLv3)
-# Version: 1.76
+# Version: 1.77
+# v1.77 2026-12-10 Default to Nginx 1.31.11 for full installations, standalone Nginx installations and wnmp update nginx. The official Nginx changelog lists the six security fixes. https://nginx.org/en/CHANGES
 # v1.76 2026-12-09 Add an independent Mroonga upgrade in menu 11, option 4 (wnmp update mroonga). Back up only Mroonga tables, reinstall the latest upstream Groonga and Mroonga, and verify the loaded versions after restarting MariaDB.
 # 2026-12-01 lowphp routing: reject PHP paths with HTTP 403 before redirects or static-file handling; PHP-FPM sites are unchanged.
 # 2026-12-01 PHP repair: always download and validate PIE, remove its cache when purging PHP, and strip Swoole loaders from restored PHP 8.6 configuration.
@@ -100,7 +101,7 @@ green  " [init] WNMP one-click installer started"
 green  " [init] https://wnmp.org"
 green  " [init] Logs saved to: ${LOGFILE}"
 green  " [init] Start time: $(date '+%F %T')"
-  green  " [init] Version: 1.76"
+  green  " [init] Version: 1.77"
 green  "============================================================"
 echo
 sleep 1
@@ -5609,7 +5610,7 @@ wnmp_update_nginx() {
   old_nginx_version="$(wnmp_current_nginx_version)"
   echo "[update] Current Nginx version: ${old_nginx_version}"
 
-  nginx_version="$(wnmp_read_update_version "Nginx" "1.31.10")" || return 1
+  nginx_version="$(wnmp_read_update_version "Nginx" "1.31.11")" || return 1
   local nginx_tar="nginx-${nginx_version}.tar.gz"
   local nginx_dir="nginx-${nginx_version}"
   local nginx_url="https://nginx.org/download/${nginx_tar}"
@@ -8241,7 +8242,7 @@ case "$choosenginx" in
 
     
 
-    nginx_version="1.31.10"
+    nginx_version="1.31.11"
     nginx_tar="nginx-${nginx_version}.tar.gz"
     if [ ! -f "$WNMPDIR/$nginx_tar" ]; then
       rm -rf nginx
