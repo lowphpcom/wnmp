@@ -1,89 +1,94 @@
 # Introduction to LowPHP
 
-[中文版](lowphp的介绍.md) · Updated 2026-12-03
+[中文](lowphp的介绍.md) · [WNMP deployment guide](docs/lowphp.md) · 2026-12-17
 
-LowPHP is a PHP application framework and persistent runtime for Linux. It uses **PHP 8.6 NTS CLI, native Io\Poll, Fibers, worker processes, and a local Go Core**. Applications follow the familiar controller, Model, template, and JSON workflow. Framework I/O APIs let network waits overlap, and site task processes handle work such as reports, exports, and file operations.
+LowPHP is a PHP framework and persistent runtime for hosting multiple sites on Linux. Developers write controllers, templates, database transactions, and task handlers in PHP. Go manages sites, maintains Server-Sent Events (SSE) connections, and provides native tools for operations such as file processing. Each site has its own systemd unit, Unix sockets, and worker pools.
 
-## How requests and tasks run
+Consider an order management application. A list view can query the database directly while a task worker runs a longer report. Once the report transaction commits, PHP can publish a notification. Go delivers it to subscribed browsers without tying up a PHP request worker while they wait.
+
+## How requests reach PHP
+
+Nginx handles TLS and public static files. The project's current `config.json` enables `"split_http": true`. The diagram shows calls and messages in this split configuration.
 
 ```mermaid
 flowchart TD
-    Client["Browser or API client"] <-->|"HTTPS and SSE"| Nginx["Nginx"]
-    Nginx <-->|"HTTP over Unix socket"| HTTP["PHP HTTP worker · Io Poll + Fibers"]
-    Manager["Go launcher and site management"] --> Supervisor["PHP site supervisor"]
-    Supervisor --> HTTP
-    Supervisor --> Tasks["PHP site task processes"]
-    HTTP -->|"Short queries · PDO"| DB[("MySQL / MariaDB")]
-    HTTP <-->|"Cooperative I/O and Pub/Sub"| Redis[("Redis")]
-    HTTP <-->|"lowphp::tasks · Unix socket"| Tasks
-    Tasks -->|"Reports and batch jobs · PDO"| DB
-    HTTP <-->|"Local RPC"| Core["Go Core"]
-    Tasks <-->|"Local RPC"| Core
-    Core --> Tools["Files, images, HTML sanitization, Excel, PDF"]
+    Client["Browser / API client"] --> N["Nginx"]
+    N -->|HTTP| P["PHP HTTP worker"]
+    N -->|SSE| G["Go event service"]
+    G -->|Authorization, snapshots, replay| P
+    P -->|Publish after commit| R[(Redis)]
+    R -->|Pub/Sub| G
+    P -->|tasks| B["Site task broker"]
+    B --> T["PHP task worker"]
+    P -->|PDO| D[(MySQL / MariaDB)]
+    T -->|PDO| D
+    P -->|RPC| C["Go Core"]
+    T -->|RPC| C
 ```
 
-Each HTTP worker schedules Fibers on a single thread, and multiple worker processes use multiple CPU cores. `Io\Poll` waits for readiness events on supported I/O, letting the waiting Fiber suspend. The NTS build matches the single-threaded worker model. Unix sockets carry messages between processes independently of PHP's thread-safety build. [PHP I/O Polling](https://www.php.net/manual/en/book.io.php) · [PHP Fibers](https://www.php.net/manual/en/language.fibers.php)
+| Launcher setting | Ordinary dynamic requests | Configured SSE routes |
+| --- | --- | --- |
+| `split_http: true` | Nginx connects directly to PHP at `socks/<site>.sock` | Nginx routes events to Go at `sse/<site>.sock` |
+| Omitted or `false` | Nginx connects to Go at `socks/<site>.sock`. Go forwards requests to PHP at `php/<site>.sock`. | Go identifies event routes on the same listener. |
 
-| Application need | Execution path |
+All paths are relative to `runtime_dir`. Enable a site's event protocol under `http_gateway.<site>.events`. Go manages subscriptions and heartbeats. Short PHP requests check access and supply snapshots or missed updates. After disconnecting, clients should reconnect with backoff and resume from a cursor or fetch a fresh snapshot.
+
+## Where work runs
+
+LowPHP runs multiple persistent PHP 8.6 NTS CLI processes across CPU cores. Each HTTP worker uses `Io\Poll` to wait for I/O readiness and schedules Fibers on one thread. Synchronous PDO calls, blocking native functions, and sustained computation occupy that worker until they return.
+
+| Workload | Execution |
 | --- | --- |
-| Wait for several external APIs in one request | Start Fibers with `go()`, wait through a framework API such as `lowphp::curl_exec()`, and collect results with `join()` |
-| Run a routine MySQL query | `$this->M()` uses synchronous PDO in the current worker, with connection reuse and native server-side prepared statements |
-| Run a report, batch job, mail delivery, or native file operation | Send the whole operation to a PHP task process for the site with `lowphp::tasks()` |
-| Transform uploads, sanitize HTML, or generate Excel and PDF files | Call Go Core over a local Unix socket from an HTTP worker or site task process |
+| Lists, detail views, short transactions | `$this->M()` uses synchronous PDO with native prepared statements. Workers reuse ordinary connections. Each transaction has exclusive use of its connection. |
+| Several external calls in one request | Start each call with `go()` using a scheduler-aware API such as `\lowphp::curl_exec()`. Collect the results with `join()`. |
+| Slow queries, reports, batch jobs | Submit work to the site's broker with `\lowphp::tasks()`. A task worker runs the handler. Keep each transaction inside one handler. |
+| Upload conversion, HTML sanitization, Excel, PDF, QR codes | Both worker pools can call Go Core over a site-specific Unix socket. |
 
-`go()` starts a Fiber within the request. I/O waits overlap when the called API participates in the scheduler. Synchronous PDO and other native synchronous calls occupy their current process until they return. SSE uses Redis Pub/Sub to distribute events, with the corresponding HTTP worker scheduling delivery and heartbeats. Moving slow work to a site task process lets the HTTP worker continue serving requests and pushing events.
+### Example — submit an order report and check its status
 
-## Site task processes
-
-Each site starts **two persistent PHP task processes** by default. Its HTTP workers share them. Set `tasks.workers` and `tasks.queue` in `low/common/config.php` to configure the process count and listen backlog, which default to `2` and `16` respectively. Changes take effect when the site restarts. Independent tasks can run in parallel, with one job per task process at a time.
-
-For example, register an order report in `low/common/tasks.php`. The handler uses the Model with PDO and server-side parameter binding.
+Register a handler in `low/common/tasks.php`. This example assumes an `orders` table and uses a count to illustrate where the reporting query runs.
 
 ```php
 <?php
-
 return [
     'report.summary' => static function (array $args): array {
         return (new \model())
-            ->bind(['user_id' => (int)$args['user_id']])
+            ->bind(['user_id' => (int) $args['user_id']])
             ->sql('SELECT COUNT(*) AS order_count FROM orders WHERE user_id = :user_id');
     },
 ];
 ```
 
-After checking permissions and validating input, a controller can choose the call that fits the endpoint.
+After authorizing the request, derive `$currentUserId` from the authenticated identity. Submit the job and return its ID to the client.
 
 ```php
-// The endpoint needs the result. Its Fiber waits while the HTTP worker continues.
-$result = \lowphp::tasks('report.summary', ['user_id' => $userId], 15);
-
-// The endpoint can acknowledge submission and return the task ID to the client.
-$taskId = \lowphp::tasks('report.summary', ['user_id' => $userId], 15, background: true);
+$scope = 'orders:user:' . $currentUserId;
+$id = \lowphp::tasks(
+    'report.summary', ['user_id' => $currentUserId],
+    timeout: 15, background: true, scope: $scope
+);
 ```
 
-Background jobs use an in-memory queue local to the site. Submission returns a task ID. The site's `low/tasks.log` records execution status and results under that ID. A site restart clears pending jobs. Keep an entire transaction within one handler. Mail jobs can use the site's SMTP client, while export jobs can call `goexcel` or `gopdf` and return the file path and size.
+On a later request, check access again, rebuild the same `scope`, and call `\lowphp::taskStatus($id, $scope)`. To return the report in the original response, omit `background: true`. The current Fiber yields while it waits.
 
-## Database, application layer, and operations
+The broker keeps the queue and time-limited results in memory. A graceful worker reload preserves the queue. Restarting the broker or the entire site clears it. For jobs that must survive restarts, record the intent in the business transaction and track execution by a unique business key. Check for completed writes before retrying a timed-out job.
 
-The Model builds SQL, binds values, executes native prepared statements, manages transactions, and reads results within PHP. Ordinary queries reuse a connection per site and worker, and active transactions have dedicated connections. Queries support `?`, `:name`, and expansion of array parameters. `linker()` loads related rows in batches, and `page()` selects index-based pagination strategies for eligible queries. With APCu enabled, `->cache(30)` can reuse eligible query results for 30 seconds.
+## Database and Chinese full-text search
 
-Interactive API latency depends on the query, indexes, result size, and transaction duration. The default `query_timeout` is eight seconds. It configures MariaDB's `max_statement_time` or MySQL's `MAX_EXECUTION_TIME`, which applies to read-only `SELECT` statements. PHP checks deadlines before and after the PDO call. The time spent blocked depends on the database and driver. [MariaDB statement time limits](https://mariadb.com/docs/server/ha-and-performance/optimization-and-tuning/query-optimizations/aborting-statements) · [MySQL max_execution_time](https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html#sysvar_max_execution_time)
+PHP implements business workflows explicitly. The database stores and queries data. Keep business logic out of triggers and stored procedures in both application code and migrations. For Chinese full-text search, keep authoritative records in InnoDB and store source keys and searchable fields in a separate Mroonga table.
 
-Controllers provide `J()`, `P()`, and `G()` for input. `enjson()` and `dejson()` preserve JSON value types by default. The framework manages compiled-template caching, request output, and context. Go Core provides site file operations, image conversion, allowlist-based HTML sanitization, Excel, Chromium-generated PDF, QR codes, and Sqids.
+1. **Record changes.** For inserts, changes to indexed fields, deletes, bulk imports, and maintenance edits, call `$db->table('article_search_pending')->sync($kind, $sourceId)` in the same transaction as the write. Both changes commit or roll back together.
+2. **Update the index.** A PHP background process reads committed changes, looks up each source key, and updates or removes the index entry. Always use `COMMENT 'tokenizer "TokenBigramSplitSymbolAlphaDigit"'` in the Chinese FULLTEXT index definition.
+3. **Search.** The Model's `search()` splits input on Unicode whitespace and requires every term to match. For example, `Win+R 快捷键` requires both terms in either order. Index updates can lag behind writes. Join back to the source table to enforce tenant, status, and access checks.
 
-Application developers own permissions, business rules, SQL, transactions, and job retry semantics. The runtime manages request context, process supervision, cooperative waiting, and RPC. Deployments can size HTTP workers, site task processes, database connections, and Go tools separately. Capacity checks can track API P95/P99, SSE heartbeat delay, task queueing, and database connection counts.
+## Development conventions and deployment
 
-## Other PHP execution models
+The LowPHP framework project includes a Chinese development guide at `docs/LowPHP-完整使用教程与开发规范.md`. It covers site setup, routing, templates, models, search, tasks, and release checks. Key conventions for new sites include the following.
 
-| Project | Execution model and application integration |
-| --- | --- |
-| LowPHP | Multiple PHP 8.6 NTS processes, native Poll/Fibers, direct PDO, site task processes, and a local Go Core |
-| Swoole | A C/C++ extension provides networking and coroutines, with Runtime Hooks for supported I/O |
-| Workerman / webman | Persistent workers and selectable coroutine drivers, with I/O components and application conventions matched to the chosen driver |
-| FrankenPHP | A Go application server that embeds PHP and provides classic and worker modes |
+- **Code organization.** Import models through namespaces and autoloading. Place shared components under `low/common/component/`. Site code must not load dependencies from `vendor/`.
+- **Routing and input.** Use `/name/value` path segments for internal GET parameters and generate template links with `<{U ...}>`. Read path parameters, forms, JSON, and files with `G()`, `P()`, `J()`, and `F()`, respectively.
+- **Data and access.** Check the HTTP method, identity, and object ownership for each action. Bind values with `bind()` or `data()` and allowlist dynamic columns and sort orders. Use `\enjson()` and `\dejson()` for JSON. Handle uploads through framework APIs and write uploaded files only under the site's `upload/` directory.
 
-See the projects' runtime documentation. [Swoole Runtime Hooks](https://github.com/swoole/docs/blob/main/public/zh-cn/runtime.md) · [Workerman Coroutine](https://manual.workerman.net/doc/en/coroutine/coroutine.html) · [FrankenPHP internals](https://frankenphp.dev/docs/internals/)
+For installation, see the [WNMP deployment guide](docs/lowphp.md). At startup, Go calculates a budget based on CPU, memory, cgroup limits, and site count. After reserving resources for the event service, PHP sizes the HTTP and task worker pools within site limits. Check `http_workers` and `task_workers` in the manager log. These counts are set at startup and stay fixed as traffic changes.
 
-## Deployment
-
-LowPHP fits admin systems, account portals, multi-site applications, SSE notifications, and APIs that generate reports and documents. In WNMP, Nginx serves public static files and routes application requests over a per-domain Unix socket to the persistent PHP service. [WNMP deployment guide](https://github.com/lowphpcom/wnmp/blob/main/docs/lowphp.md)
+Additional guides in the local LowPHP project cover resource budgets (`docs/runtime-optimization.md`), task lifecycle (`docs/tasks.md`), and tools and permissions (`docs/go-core.md`).
