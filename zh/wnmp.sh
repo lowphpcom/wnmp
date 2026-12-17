@@ -3,7 +3,8 @@
 # Copyright (C) 2026 wnmp.org
 # Website: https://wnmp.org
 # License: GNU General Public License v3.0 (GPLv3)
-# Version: 1.77
+# Version: 1.78
+# v1.78 2026-12-17 PHP 安全更新。全新安装、单独安装 PHP 和 wnmp update php 的默认版本已更新为 PHP 8.2.37、8.3.38、8.4.29、8.5.14 和 8.6.1。已有用户请先运行 wnmp update 更新脚本，再运行 wnmp update php，按回车升级到当前 PHP 分支的安全版本。完成后用 php -v 核验。 https://www.php.net/archive/2026.php#2026-12-17-1
 # v1.77 2026-12-10 全新安装、单独安装 Nginx 和 wnmp update nginx 现默认使用 Nginx 1.31.11。该版本的 6 项安全修复见 Nginx 官方更新说明 https://nginx.org/en/CHANGES
 # v1.76 2026-12-09 菜单 11 新增选项 4「升级 Mroonga 到最新版」（wnmp update mroonga）。仅备份 Mroonga 表，依次重装最新版 Groonga 和 Mroonga，启动 MariaDB 后核验实际加载的版本。
 # 2026-12-01 lowphp 路由：在跳转和静态文件处理前拦截 PHP 路径并返回 403，PHP-FPM 站点保持不变。
@@ -101,7 +102,7 @@ green  " [init] WNMP one-click installer started"
 green  " [init] https://wnmp.org"
 green  " [init] Logs saved to: ${LOGFILE}"
 green  " [init] Start time: $(date '+%F %T')"
-  green  " [init] Version: 1.77"
+  green  " [init] Version: 1.78"
 green  "============================================================"
 echo
 sleep 1
@@ -5568,11 +5569,11 @@ wnmp_update_php() {
   echo "[update] 当前 PHP 版本：${old_php_version}"
 
   case "$old_php_version" in
-    8.6.*) default_php_version="8.6.0" ;;
-    8.5.*) default_php_version="8.5.13" ;;
-    8.4.*) default_php_version="8.4.28" ;;
-    8.3.*) default_php_version="8.3.37" ;;
-    8.2.*) default_php_version="8.2.36" ;;
+    8.6.*) default_php_version="8.6.1" ;;
+    8.5.*) default_php_version="8.5.14" ;;
+    8.4.*) default_php_version="8.4.29" ;;
+    8.3.*) default_php_version="8.3.38" ;;
+    8.2.*) default_php_version="8.2.37" ;;
     *)
       echo "[update][ERROR] 无法为 PHP ${old_php_version} 选择默认升级版本；需要已安装 PHP 8.2、8.3、8.4、8.5 或 8.6。"
       return 1
@@ -7636,11 +7637,11 @@ if [[ "$WNMP_INSTALL_COMPONENT" == "all" || "$WNMP_INSTALL_COMPONENT" == "php" ]
   select phpselcect in "不安装php" "php8.2" "php8.3" "php8.4" "php8.5" "php8.6 (lowphp)" ; do
     case $phpselcect in
       "不安装php") php_version='0'; break ;;
-      "php8.2") php_version='8.2.36'; break ;;
-      "php8.3") php_version='8.3.37'; break ;;
-      "php8.4") php_version='8.4.28'; break ;;
-      "php8.5") php_version='8.5.13'; break ;;
-      "php8.6 (lowphp)") php_version='8.6.0'; break ;;
+      "php8.2") php_version='8.2.37'; break ;;
+      "php8.3") php_version='8.3.38'; break ;;
+      "php8.4") php_version='8.4.29'; break ;;
+      "php8.5") php_version='8.5.14'; break ;;
+      "php8.6 (lowphp)") php_version='8.6.1'; break ;;
       *) echo "无效选项 $REPLY";;
     esac
   done

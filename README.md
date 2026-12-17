@@ -57,7 +57,7 @@ Therefore, WNMP is recommended for use on KVM virtual machines, cloud servers, o
 <pre style="color:#DC2626;">chown -R www:www /home/wwwroot/your-site</pre>
 <p style="color:#DC2626;">Confirm that the path is correct before running the command. The ownership change must be applied for the site to run normally.</p>
 
-## lowphp Deployment — WNMP v1.77
+## lowphp Deployment — WNMP v1.78
 
 PHP 8.6 installation and update now display `php8.6 (lowphp)`. New virtual hosts offer **1) PHP-FPM** (default) and **2) lowphp** after the domain and web-root prompts. PHP-FPM includes `enable-php.conf`; lowphp includes only `lowphp.conf`, creates a named upstream for the primary domain, and forwards requests through `/home/lowphp/runtime/socks/<primary-domain>.sock`. The selection applies to HTTP, successful HTTPS issuance and certificate-failure fallback.
 
@@ -66,6 +66,8 @@ The `/low` and `/runtime` directory-denial rule now precedes runtime handlers. N
 See the [lowphp deployment guide](docs/lowphp.md) for the generated configuration, socket permissions and upgrade steps. WNMP prepares PHP and Nginx integration; deploy and start the lowphp application separately.
 
 ## Update Log
+
+v1.78 2026-12-17 PHP security update. Full installations, standalone PHP installations and `wnmp update php` now default to PHP 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1. To upgrade an existing installation, run `wnmp update` and then `wnmp update php`. Press Enter to stay on your current PHP series. Verify the result with `php -v`. [Official PHP announcement](https://www.php.net/archive/2026.php#2026-12-17-1)
 
 v1.77 2026-12-10 Nginx security update. Full installations, standalone Nginx installations and `wnmp update nginx` now default to Nginx 1.31.11. Nginx released this mainline version on 2026-12-09 with six security fixes covering request-body handling (CVE-2026-137663), TLS 1.3 keepalive (CVE-2026-141128), `underscores_in_headers` (CVE-2026-141132), memory disclosure via `$document_root` (CVE-2026-141133), HTTP/3 with OCSP (CVE-2026-141135) and MP4 processing (CVE-2026-141138). It also fixes HTTP/2 flow control and includes resolver and HTTP/3 fixes and improvements. Existing installations can run `wnmp update`, then `wnmp update nginx`, press Enter to select 1.31.11, and verify with `nginx -v`. [Official Nginx changelog](https://nginx.org/en/CHANGES)
 

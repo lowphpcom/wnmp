@@ -3,7 +3,8 @@
 # Copyright (C) 2026 wnmp.org
 # Website: https://wnmp.org
 # License: GNU General Public License v3.0 (GPLv3)
-# Version: 1.77
+# Version: 1.78
+# v1.78 2026-12-17 PHP security update. Full installations, standalone PHP installations and wnmp update php now default to PHP 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1. To upgrade an existing installation, run wnmp update and then wnmp update php. Press Enter to stay on your current PHP series. Verify the result with php -v. https://www.php.net/archive/2026.php#2026-12-17-1
 # v1.77 2026-12-10 Default to Nginx 1.31.11 for full installations, standalone Nginx installations and wnmp update nginx. The official Nginx changelog lists the six security fixes. https://nginx.org/en/CHANGES
 # v1.76 2026-12-09 Add an independent Mroonga upgrade in menu 11, option 4 (wnmp update mroonga). Back up only Mroonga tables, reinstall the latest upstream Groonga and Mroonga, and verify the loaded versions after restarting MariaDB.
 # 2026-12-01 lowphp routing: reject PHP paths with HTTP 403 before redirects or static-file handling; PHP-FPM sites are unchanged.
@@ -101,7 +102,7 @@ green  " [init] WNMP one-click installer started"
 green  " [init] https://wnmp.org"
 green  " [init] Logs saved to: ${LOGFILE}"
 green  " [init] Start time: $(date '+%F %T')"
-  green  " [init] Version: 1.77"
+  green  " [init] Version: 1.78"
 green  "============================================================"
 echo
 sleep 1
@@ -5725,11 +5726,11 @@ wnmp_update_php() {
   echo "[update] Current PHP version: ${old_php_version}"
 
   case "$old_php_version" in
-    8.6.*) default_php_version="8.6.0" ;;
-    8.5.*) default_php_version="8.5.13" ;;
-    8.4.*) default_php_version="8.4.28" ;;
-    8.3.*) default_php_version="8.3.37" ;;
-    8.2.*) default_php_version="8.2.36" ;;
+    8.6.*) default_php_version="8.6.1" ;;
+    8.5.*) default_php_version="8.5.14" ;;
+    8.4.*) default_php_version="8.4.29" ;;
+    8.3.*) default_php_version="8.3.38" ;;
+    8.2.*) default_php_version="8.2.37" ;;
     *)
       echo "[update][ERROR] Cannot select a default update for PHP ${old_php_version}; an installed PHP 8.2, 8.3, 8.4, 8.5, or 8.6 is required."
       return 1
@@ -7798,11 +7799,11 @@ if [[ "$WNMP_INSTALL_COMPONENT" == "all" || "$WNMP_INSTALL_COMPONENT" == "php" ]
   select phpselcect in "Do not install PHP" "php8.2" "php8.3" "php8.4" "php8.5" "php8.6 (lowphp)" ; do
     case $phpselcect in
       "Do not install PHP") php_version='0'; break ;;
-      "php8.2") php_version='8.2.36'; break ;;
-      "php8.3") php_version='8.3.37'; break ;;
-      "php8.4") php_version='8.4.28'; break ;;
-      "php8.5") php_version='8.5.13'; break ;;
-      "php8.6 (lowphp)") php_version='8.6.0'; break ;;
+      "php8.2") php_version='8.2.37'; break ;;
+      "php8.3") php_version='8.3.38'; break ;;
+      "php8.4") php_version='8.4.29'; break ;;
+      "php8.5") php_version='8.5.14'; break ;;
+      "php8.6 (lowphp)") php_version='8.6.1'; break ;;
       *) echo "Invalid option $REPLY";;
     esac
   done
