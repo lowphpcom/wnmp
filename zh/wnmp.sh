@@ -3,7 +3,8 @@
 # Copyright (C) 2026 wnmp.org
 # Website: https://wnmp.org
 # License: GNU General Public License v3.0 (GPLv3)
-# Version: 1.78
+# Version: 1.79
+# v1.79 2026-12-19 acme.sh 证书签发与续签更新。域名、反向代理、IP 短期证书和旧站点补签统一使用 ec-384。新建站点签发失败时跳过安装，继续提供 HTTP 服务。已有用户请运行 wnmp update。已启用自动续签的服务器还需运行 wnmp ssl rewrite，刷新每日续签脚本。 https://letsencrypt.org/2026/12/03/crypto-algorithms/
 # v1.78 2026-12-17 PHP 安全更新。全新安装、单独安装 PHP 和 wnmp update php 的默认版本已更新为 PHP 8.2.37、8.3.38、8.4.29、8.5.14 和 8.6.1。已有用户请先运行 wnmp update 更新脚本，再运行 wnmp update php，按回车升级到当前 PHP 分支的安全版本。完成后用 php -v 核验。 https://www.php.net/archive/2026.php#2026-12-17-1
 # v1.77 2026-12-10 全新安装、单独安装 Nginx 和 wnmp update nginx 现默认使用 Nginx 1.31.11。该版本的 6 项安全修复见 Nginx 官方更新说明 https://nginx.org/en/CHANGES
 # v1.76 2026-12-09 菜单 11 新增选项 4「升级 Mroonga 到最新版」（wnmp update mroonga）。仅备份 Mroonga 表，依次重装最新版 Groonga 和 Mroonga，启动 MariaDB 后核验实际加载的版本。
@@ -102,7 +103,7 @@ green  " [init] WNMP one-click installer started"
 green  " [init] https://wnmp.org"
 green  " [init] Logs saved to: ${LOGFILE}"
 green  " [init] Start time: $(date '+%F %T')"
-  green  " [init] Version: 1.78"
+  green  " [init] Version: 1.79"
 green  "============================================================"
 echo
 sleep 1
@@ -938,7 +939,7 @@ wnmp_issue_ip_certificate() (
   local ip="$1" deploy="${2:-0}" force="${3:-0}"
   local acme_bin="/root/.acme.sh/acme.sh" ssl_dir="/usr/local/nginx/ssl/default"
   local conf="/usr/local/nginx/nginx.conf" backup="" stopped=0 committed=0 item
-  local -a args=(--issue --server letsencrypt -d "$ip" --certificate-profile shortlived --standalone --keylength ec-256)
+  local -a args=(--issue --server letsencrypt -d "$ip" --certificate-profile shortlived --standalone --keylength ec-384)
   wnmp_is_public_ipv4 "$ip" || { echo "[ssl] 无效的公网 IPv4 地址: $ip"; return 1; }
   [ -x "$acme_bin" ] || { echo "[ssl] 未找到 acme.sh，请先安装 Nginx/acme.sh。"; return 1; }
   if [ "$deploy" = 1 ]; then
@@ -3121,40 +3122,43 @@ EOF
     [[ -x "$dns_script" || -f "$dns_script" ]] || dns_ready=0
 
     mkdir -p "$ssl_dir"
-    local -a args
+    local issue_rc=0
+    local -a args=(--issue --server letsencrypt -d "$primary" --keylength ec-384)
+    for d in "${others[@]}"; do args+=(-d "$d"); done
     if [[ $dns_ready -eq 1 ]]; then
       echo "[vhost][ISSUE] 使用 dns_${dns_provider} 为所有域名一次性签发..."
-      args=( --issue --server letsencrypt --dns "dns_${dns_provider}" -d "$primary" )
-      for d in "${others[@]}"; do args+=( -d "$d" ); done
+      args+=(--dns "dns_${dns_provider}")
       case "$dns_provider" in
-        cf) if [[ -n "$CF_Token_val" ]]; then CF_Token="$CF_Token_val" "$acme_bin" "${args[@]}" --keylength ec-256 || true; else CF_Key="$CF_Key_val" CF_Email="$CF_Email_val" "$acme_bin" "${args[@]}" --keylength ec-256 || true; fi ;;
-        dp) DP_Id="$DP_Id_val" DP_Key="$DP_Key_val" "$acme_bin" "${args[@]}" --keylength ec-256 || true ;;
-        cloudns) CLOUDNS_AUTH_ID="$CLOUDNS_AUTH_ID_val" CLOUDNS_AUTH_PASSWORD="$CLOUDNS_AUTH_PASSWORD_val" "$acme_bin" "${args[@]}" --keylength ec-256 || true ;;
-        gd) GD_Key="$GD_Key_val" GD_Secret="$GD_Secret_val" "$acme_bin" "${args[@]}" --keylength ec-256 || true ;;
-        aws) AWS_ACCESS_KEY_ID="$AWS_ACCESS_KEY_ID_val" AWS_SECRET_ACCESS_KEY="$AWS_SECRET_ACCESS_KEY_val" "$acme_bin" "${args[@]}" --keylength ec-256 || true ;;
-        ali) Ali_Key="$Ali_Key_val" Ali_Secret="$Ali_Secret_val" "$acme_bin" "${args[@]}" --keylength ec-256 || true ;;
-        linode_v4) LINODE_V4_API_KEY="$LINODE_V4_API_KEY_val" "$acme_bin" "${args[@]}" --keylength ec-256 || true ;;
-        freedns) FREEDSNS_User="$FREEDSNS_User_val" FREEDSNS_Password="$FREEDSNS_Password_val" "$acme_bin" "${args[@]}" --keylength ec-256 || true ;;
-        he) HE_Username="$HE_Username_val" HE_Password="$HE_Password_val" "$acme_bin" "${args[@]}" --keylength ec-256 || true ;;
-        namesilo) Namesilo_Key="$Namesilo_Key_val" "$acme_bin" "${args[@]}" --keylength ec-256 || true ;;
-        dgon) DO_API_KEY="$DO_API_KEY_val" "$acme_bin" "${args[@]}" --keylength ec-256 || true ;;
-        namecom) Namecom_Username="$Namecom_Username_val" Namecom_Token="$Namecom_Token_val" "$acme_bin" "${args[@]}" --keylength ec-256 || true ;;
-      esac
+        cf)
+          if [[ -n "$CF_Token_val" ]]; then
+            CF_Token="$CF_Token_val" "$acme_bin" "${args[@]}"
+          else
+            CF_Key="$CF_Key_val" CF_Email="$CF_Email_val" "$acme_bin" "${args[@]}"
+          fi
+          ;;
+        dp) DP_Id="$DP_Id_val" DP_Key="$DP_Key_val" "$acme_bin" "${args[@]}" ;;
+        cloudns) CLOUDNS_AUTH_ID="$CLOUDNS_AUTH_ID_val" CLOUDNS_AUTH_PASSWORD="$CLOUDNS_AUTH_PASSWORD_val" "$acme_bin" "${args[@]}" ;;
+        gd) GD_Key="$GD_Key_val" GD_Secret="$GD_Secret_val" "$acme_bin" "${args[@]}" ;;
+        aws) AWS_ACCESS_KEY_ID="$AWS_ACCESS_KEY_ID_val" AWS_SECRET_ACCESS_KEY="$AWS_SECRET_ACCESS_KEY_val" "$acme_bin" "${args[@]}" ;;
+        ali) Ali_Key="$Ali_Key_val" Ali_Secret="$Ali_Secret_val" "$acme_bin" "${args[@]}" ;;
+        linode_v4) LINODE_V4_API_KEY="$LINODE_V4_API_KEY_val" "$acme_bin" "${args[@]}" ;;
+        freedns) FREEDSNS_User="$FREEDSNS_User_val" FREEDSNS_Password="$FREEDSNS_Password_val" "$acme_bin" "${args[@]}" ;;
+        he) HE_Username="$HE_Username_val" HE_Password="$HE_Password_val" "$acme_bin" "${args[@]}" ;;
+        namesilo) Namesilo_Key="$Namesilo_Key_val" "$acme_bin" "${args[@]}" ;;
+        dgon) DO_API_KEY="$DO_API_KEY_val" "$acme_bin" "${args[@]}" ;;
+        namecom) Namecom_Username="$Namecom_Username_val" Namecom_Token="$Namecom_Token_val" "$acme_bin" "${args[@]}" ;;
+      esac || issue_rc=$?
     else
       echo "[vhost][ISSUE] 使用 webroot 为所有域名一次性签发..."
-      args=( --issue --server letsencrypt -d "$primary" )
-      for d in "${others[@]}"; do args+=( -d "$d" ); done
-      args+=( --webroot "$site_root" --keylength ec-256 )
-      "$acme_bin" "${args[@]}" || true
+      "$acme_bin" "${args[@]}" --webroot "$site_root" || issue_rc=$?
     fi
 
-    "$acme_bin" --install-cert -d "$primary" \
-      --ecc \
-      --key-file       "$ssl_dir/key.pem" \
-      --fullchain-file "$ssl_dir/cert.pem" \
-      --reloadcmd      "true" || true
-
-    if [[ -s "$ssl_dir/key.pem" && -s "$ssl_dir/cert.pem" ]]; then
+    # acme.sh 返回 2 表示跳过签发，仅在已有完整的 ECC 证书和私钥时复用。
+    local ecc_dir="${CERT_HOME:-${LE_CONFIG_HOME:-$acme_home}}/${primary}_ecc"
+    if [[ $issue_rc -eq 0 || ( $issue_rc -eq 2 && -s "$ecc_dir/fullchain.cer" && -s "$ecc_dir/$primary.key" ) ]] &&
+       "$acme_bin" --install-cert -d "$primary" --ecc \
+         --key-file "$ssl_dir/key.pem" --fullchain-file "$ssl_dir/cert.pem" --reloadcmd "true" &&
+       [[ -s "$ssl_dir/key.pem" && -s "$ssl_dir/cert.pem" ]]; then
       cert_success=1
       echo "[vhost][OK]：$primary -> $ssl_dir"
 
@@ -3236,7 +3240,7 @@ EOF
  
       update_ssl_paths_single_dir "$conf" "$ssl_dir"
     else
-      echo "[vhost][WARN] 证书签发未成功，将按未申请证书处理。"
+      echo "[vhost][WARN] 证书签发或安装失败，站点继续使用 HTTP。"
     fi
   fi
 
@@ -3678,7 +3682,7 @@ EOF
       else
         echo "[proxy][申请] 使用 webroot 申请证书：$site_root"
         if "$acme_bin" --issue --server letsencrypt -d "$public_domain" \
-            --webroot "$site_root" --keylength ec-256; then
+            --webroot "$site_root" --keylength ec-384; then
           issue_ok=1
         else
           echo "[proxy][错误] ${public_domain} 证书申请失败。"
@@ -6957,11 +6961,11 @@ install_cert_to_dir() {
   mkdir -p "$ssl_dir"
 
   log "📥 Installing cert to: $ssl_dir"
-  "$acme_bin" --install-cert -d "$domain" \
-    --ecc \
-    --key-file       "$ssl_dir/key.pem" \
-    --fullchain-file "$ssl_dir/cert.pem" \
-    --reloadcmd      "true" || true
+  if ! "$acme_bin" --install-cert -d "$domain" --ecc \
+      --key-file "$ssl_dir/key.pem" --fullchain-file "$ssl_dir/cert.pem" --reloadcmd "true"; then
+    log "❌ Install failed: $domain"
+    return 1
+  fi
 
   if [ -s "$ssl_dir/key.pem" ] && [ -s "$ssl_dir/cert.pem" ]; then
     touch "$FLAG"
@@ -7053,10 +7057,12 @@ while IFS= read -r -d '' full; do
       else
         log "🔁 Domain cert needs renew (threshold=$THRESH_DOMAIN_DAYS): $primary"
       fi
+      # 续签使用 acme.sh 保存的验证方式和密钥设置。新版 acme.sh 自动将未锁定的 P-256 密钥升级为 P-384。
       if "$acme_bin" --renew -d "$primary" --ecc --force; then
         ssl_dir="$SSL_BASE/$primary"
-        install_cert_to_dir "$primary" "$ssl_dir"
+        install_cert_to_dir "$primary" "$ssl_dir" || renew_failed=1
       else
+        renew_failed=1
         log "❌ Renew failed: $primary"
       fi
     fi
@@ -7157,7 +7163,7 @@ issue_unmanaged_domain() {
   done
 
   log "[issue] Using webroot $webroot: $domain"
-  if "$acme_bin" "${issue_args[@]}" --webroot "$webroot" --keylength ec-256; then
+  if "$acme_bin" "${issue_args[@]}" --webroot "$webroot" --keylength ec-384; then
     install_cert_to_dir "$domain" "$ssl_dir"
   else
     log "[error] Issue failed: $domain"
@@ -7209,7 +7215,7 @@ process_installed_certificate() {
 
 log "Scanning deployed Nginx certs under: $SSL_BASE"
 while IFS= read -r -d '' cert_file; do
-  process_installed_certificate "$cert_file"
+  process_installed_certificate "$cert_file" || renew_failed=1
 done < <(find "$SSL_BASE" -mindepth 2 -maxdepth 2 -type f -name cert.pem -print0 2>/dev/null)
 
 if [ -n "$FORCE_DOMAIN" ] && [ "$force_found" -eq 0 ]; then
@@ -7222,9 +7228,13 @@ fi
 
 if [ -f "$FLAG" ]; then
   log "♻️ Restart nginx due to cert updates..."
-  systemctl restart nginx || renew_failed=1
+  if systemctl restart nginx; then
+    log "✅ nginx restarted."
+  else
+    renew_failed=1
+    log "❌ nginx restart failed."
+  fi
   rm -f "$FLAG"
-  log "✅ nginx restarted."
 else
   log "ℹ️ No cert installed. nginx restart not needed."
 fi
@@ -8062,7 +8072,7 @@ case "$choosenginx" in
 
     bash /root/.acme.sh/acme.sh --set-default-ca --server letsencrypt
     if [ ! -s /root/.acme.sh/ca/acme-v02.api.letsencrypt.org/account.key ]; then
-      /root/.acme.sh/acme.sh --register-account -m 1@gmail.com --server letsencrypt
+      /root/.acme.sh/acme.sh --register-account -m 1@gmail.com --server letsencrypt --accountkeylength ec-384
     fi
 
 

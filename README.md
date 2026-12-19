@@ -57,7 +57,7 @@ Therefore, WNMP is recommended for use on KVM virtual machines, cloud servers, o
 <pre style="color:#DC2626;">chown -R www:www /home/wwwroot/your-site</pre>
 <p style="color:#DC2626;">Confirm that the path is correct before running the command. The ownership change must be applied for the site to run normally.</p>
 
-## lowphp Deployment — WNMP v1.78
+## lowphp Deployment — WNMP v1.79
 
 PHP 8.6 installation and update now display `php8.6 (lowphp)`. New virtual hosts offer **1) PHP-FPM** (default) and **2) lowphp** after the domain and web-root prompts. PHP-FPM includes `enable-php.conf`; lowphp includes only `lowphp.conf`, creates a named upstream for the primary domain, and forwards requests through `/home/lowphp/runtime/socks/<primary-domain>.sock`. The selection applies to HTTP, successful HTTPS issuance and certificate-failure fallback.
 
@@ -66,6 +66,10 @@ The `/low` and `/runtime` directory-denial rule now precedes runtime handlers. N
 See the [lowphp deployment guide](docs/lowphp.md) for the generated configuration, socket permissions and upgrade steps. WNMP prepares PHP and Nginx integration; deploy and start the lowphp application separately.
 
 ## Update Log
+
+v1.79 2026-12-19 acme.sh certificate issuance and renewal. WNMP now requests `ec-384` keys for domains, reverse proxies, short-lived IP certificates and sites missing an acme.sh record. If issuance fails, new sites skip certificate installation and keep serving HTTP. Run `wnmp update` to upgrade. If automatic renewal is enabled, run `wnmp ssl rewrite` afterwards to refresh the daily renewal script.
+
+Use the SSL menu or run `wnmp ssl force example.com` for a deployed domain or `wnmp ssl force-ip` for an IP address. Domain renewals reuse the saved DNS or Webroot settings. On renewal, acme.sh 3.1.9 migrates P-256 keys to P-384 unless the key length was explicitly pinned or the certificate uses a custom CSR. [Let’s Encrypt recommendations](https://letsencrypt.org/2026/12/03/crypto-algorithms/)
 
 v1.78 2026-12-17 PHP security update. Full installations, standalone PHP installations and `wnmp update php` now default to PHP 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1. To upgrade an existing installation, run `wnmp update` and then `wnmp update php`. Press Enter to stay on your current PHP series. Verify the result with `php -v`. [Official PHP announcement](https://www.php.net/archive/2026.php#2026-12-17-1)
 
@@ -212,8 +216,7 @@ It’s designed for **small to medium websites, edge nodes, and private deployme
   Auto-writes to `/etc/sysctl.conf` and `/etc/security/limits.conf`.
 
 - **Automatic SSL Certificates**  
-  Integrates `acme.sh`.  
-  Uses **Cloudflare DNS-01** first, falls back to **webroot**, then automatically reloads Nginx.
+  WNMP requests `ec-384` certificates with acme.sh. It uses DNS validation when the configured DNS provider is available and Webroot otherwise.
 
 - **Multi-Site & WebDAV**  
   One-click vhost creation, built-in phpMyAdmin protection, and WebDAV account management.  

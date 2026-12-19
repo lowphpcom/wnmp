@@ -53,7 +53,7 @@ WNMP 并不是“把 Nginx + PHP + MariaDB 打成容器”，而是为了在干�
 <pre style="color:#DC2626;">chown -R www:www /home/wwwroot/站点目录</pre>
 <p style="color:#DC2626;">执行前请确认路径无误。必须完成权限组切换，网站才能正常运行。</p>
 
-## lowphp 部署支持 — WNMP v1.78
+## lowphp 部署支持 — WNMP v1.79
 
 PHP 8.6 安装和更新现显示 `php8.6 (lowphp)`。新建虚拟主机在输入域名和站点目录后，新增 **1）PHP-FPM**（默认）、**2）lowphp** 菜单。PHP-FPM 加载 `enable-php.conf`；lowphp 只加载 `lowphp.conf`，自动生成主域名独立上游，转发到 `/home/lowphp/runtime/socks/<主域名>.sock`。HTTP、证书签发成功的 HTTPS，以及签发失败回退 HTTP 均遵循所选模式。
 
@@ -62,6 +62,10 @@ PHP 8.6 安装和更新现显示 `php8.6 (lowphp)`。新建虚拟主机在输入
 生成配置、socket 权限及升级步骤见 [lowphp 部署说明](docs/lowphp.zh.md)。WNMP 负责准备 PHP 和 Nginx 接入；lowphp 应用需要另行部署并启动。
 
 ## 更新记录
+
+v1.79 2026-12-19 acme.sh 证书签发与续签更新。域名、反向代理、IP 短期证书和旧站点补签统一使用 `ec-384`。新建站点签发失败时跳过安装，继续提供 HTTP 服务。已有用户请运行 `wnmp update`。已启用自动续签的服务器还需运行 `wnmp ssl rewrite`，刷新每日续签脚本。
+
+证书管理菜单和命令行均支持域名重签（`wnmp ssl force example.com`）及 IP 重签（`wnmp ssl force-ip`）。已有域名证书沿用原来的 DNS 或 Webroot 验证设置。acme.sh 3.1.9 续签时会将普通 P-256 密钥升级为 P-384，显式指定保留密钥长度或使用自备 CSR 的证书除外。 [Let’s Encrypt 官方建议](https://letsencrypt.org/2026/12/03/crypto-algorithms/)
 
 v1.78 2026-12-17 PHP 安全更新。全新安装、单独安装 PHP 和 `wnmp update php` 的默认版本已更新为 PHP 8.2.37、8.3.38、8.4.29、8.5.14 和 8.6.1。已有用户请先运行 `wnmp update` 更新脚本，再运行 `wnmp update php`，按回车升级到当前 PHP 分支的安全版本。完成后用 `php -v` 核验。 [PHP 官方公告](https://www.php.net/archive/2026.php#2026-12-17-1)
 
@@ -208,7 +212,7 @@ v1.01 支持swoole最新版本 例如6.2.0-dev 安装部署在PHP8.5，官网和
   启用 BBR/FQ，优化 `somaxconn` 与文件句柄，关闭 THP，自动写入 sysctl 与 limits。
 
 - **证书自动化**  
-  集成 `acme.sh`，优先使用 Cloudflare DNS-01，失败时自动回落 webroot，签发后自动 reload Nginx。
+  使用 acme.sh 申请 `ec-384` 证书。已配置的 DNS 服务可用时使用 DNS 验证，否则使用 Webroot 验证。
 
 - **多站点与 WebDAV 支持**  
   一键创建虚拟主机，内置 phpMyAdmin 保护与 WebDAV 账号管理，每个域名独立密码文件 `/home/passwd/`。

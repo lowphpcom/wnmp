@@ -3,7 +3,8 @@
 # Copyright (C) 2026 wnmp.org
 # Website: https://wnmp.org
 # License: GNU General Public License v3.0 (GPLv3)
-# Version: 1.78
+# Version: 1.79
+# v1.79 2026-12-19 acme.sh certificate issuance and renewal. WNMP now requests ec-384 keys for domains, reverse proxies, short-lived IP certificates and sites missing an acme.sh record. If issuance fails, new sites skip certificate installation and keep serving HTTP. Run wnmp update to upgrade. If automatic renewal is enabled, run wnmp ssl rewrite afterwards to refresh the daily renewal script. https://letsencrypt.org/2026/12/03/crypto-algorithms/
 # v1.78 2026-12-17 PHP security update. Full installations, standalone PHP installations and wnmp update php now default to PHP 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1. To upgrade an existing installation, run wnmp update and then wnmp update php. Press Enter to stay on your current PHP series. Verify the result with php -v. https://www.php.net/archive/2026.php#2026-12-17-1
 # v1.77 2026-12-10 Default to Nginx 1.31.11 for full installations, standalone Nginx installations and wnmp update nginx. The official Nginx changelog lists the six security fixes. https://nginx.org/en/CHANGES
 # v1.76 2026-12-09 Add an independent Mroonga upgrade in menu 11, option 4 (wnmp update mroonga). Back up only Mroonga tables, reinstall the latest upstream Groonga and Mroonga, and verify the loaded versions after restarting MariaDB.
@@ -102,7 +103,7 @@ green  " [init] WNMP one-click installer started"
 green  " [init] https://wnmp.org"
 green  " [init] Logs saved to: ${LOGFILE}"
 green  " [init] Start time: $(date '+%F %T')"
-  green  " [init] Version: 1.78"
+  green  " [init] Version: 1.79"
 green  "============================================================"
 echo
 sleep 1
@@ -1074,7 +1075,7 @@ wnmp_issue_ip_certificate() (
   local ip="$1" deploy="${2:-0}" force="${3:-0}"
   local acme_bin="/root/.acme.sh/acme.sh" ssl_dir="/usr/local/nginx/ssl/default"
   local conf="/usr/local/nginx/nginx.conf" backup="" stopped=0 committed=0 item
-  local -a args=(--issue --server letsencrypt -d "$ip" --certificate-profile shortlived --standalone --keylength ec-256)
+  local -a args=(--issue --server letsencrypt -d "$ip" --certificate-profile shortlived --standalone --keylength ec-384)
   wnmp_is_public_ipv4 "$ip" || { echo "[ssl] Invalid public IPv4 address: $ip"; return 1; }
   [ -x "$acme_bin" ] || { echo "[ssl] acme.sh is missing. Install Nginx/acme.sh first."; return 1; }
   if [ "$deploy" = 1 ]; then
@@ -3268,46 +3269,43 @@ EOF
     echo "[vhost][INFO] DNS provider: ${dns_provider} (dnsapi $( [[ $dns_ready -eq 1 ]] && echo ready || echo unavailable ))"
 
     mkdir -p "$ssl_dir"
-    local -a args
+    local issue_rc=0
+    local -a args=(--issue --server letsencrypt -d "$primary" --keylength ec-384)
+    for d in "${others[@]}"; do args+=(-d "$d"); done
     if [[ $dns_ready -eq 1 ]]; then
       echo "[vhost][ISSUE] Use dns_${dns_provider} to issue certificates for all domains in a single operation...."
-      args=( --issue --server letsencrypt --dns "dns_${dns_provider}" -d "$primary" )
-      for d in "${others[@]}"; do args+=( -d "$d" ); done
+      args+=(--dns "dns_${dns_provider}")
       case "$dns_provider" in
         cf)
           if [[ -n "$CF_Token_val" ]]; then
-            CF_Token="$CF_Token_val" "$acme_bin" "${args[@]}" --keylength ec-256 || true
+            CF_Token="$CF_Token_val" "$acme_bin" "${args[@]}"
           else
-            CF_Key="$CF_Key_val" CF_Email="$CF_Email_val" "$acme_bin" "${args[@]}" --keylength ec-256 || true
+            CF_Key="$CF_Key_val" CF_Email="$CF_Email_val" "$acme_bin" "${args[@]}"
           fi
           ;;
-        dp)  DP_Id="$DP_Id_val" DP_Key="$DP_Key_val" "$acme_bin" "${args[@]}" --keylength ec-256 || true ;;
-        cloudns)  CLOUDNS_AUTH_ID="$CLOUDNS_AUTH_ID_val" CLOUDNS_AUTH_PASSWORD="$CLOUDNS_AUTH_PASSWORD_val" "$acme_bin" "${args[@]}" --keylength ec-256 || true ;;
-        gd)  GD_Key="$GD_Key_val" GD_Secret="$GD_Secret_val" "$acme_bin" "${args[@]}" --keylength ec-256 || true ;;
-        aws) AWS_ACCESS_KEY_ID="$AWS_ACCESS_KEY_ID_val" AWS_SECRET_ACCESS_KEY="$AWS_SECRET_ACCESS_KEY_val" "$acme_bin" "${args[@]}" --keylength ec-256 || true ;;
-        ali) Ali_Key="$Ali_Key_val" Ali_Secret="$Ali_Secret_val" "$acme_bin" "${args[@]}" --keylength ec-256 || true ;;
-        linode_v4) LINODE_V4_API_KEY="$LINODE_V4_API_KEY_val" "$acme_bin" "${args[@]}" --keylength ec-256 || true ;;
-        freedns) FREEDSNS_User="$FREEDSNS_User_val" FREEDSNS_Password="$FREEDSNS_Password_val" "$acme_bin" "${args[@]}" --keylength ec-256 || true ;;
-        he) HE_Username="$HE_Username_val" HE_Password="$HE_Password_val" "$acme_bin" "${args[@]}" --keylength ec-256 || true ;;
-        namesilo) Namesilo_Key="$Namesilo_Key_val" "$acme_bin" "${args[@]}" --keylength ec-256 || true ;;
-        dgon) DO_API_KEY="$DO_API_KEY_val" "$acme_bin" "${args[@]}" --keylength ec-256 || true ;;
-        namecom) Namecom_Username="$Namecom_Username_val" Namecom_Token="$Namecom_Token_val" "$acme_bin" "${args[@]}" --keylength ec-256 || true ;;
-      esac
+        dp)  DP_Id="$DP_Id_val" DP_Key="$DP_Key_val" "$acme_bin" "${args[@]}" ;;
+        cloudns)  CLOUDNS_AUTH_ID="$CLOUDNS_AUTH_ID_val" CLOUDNS_AUTH_PASSWORD="$CLOUDNS_AUTH_PASSWORD_val" "$acme_bin" "${args[@]}" ;;
+        gd)  GD_Key="$GD_Key_val" GD_Secret="$GD_Secret_val" "$acme_bin" "${args[@]}" ;;
+        aws) AWS_ACCESS_KEY_ID="$AWS_ACCESS_KEY_ID_val" AWS_SECRET_ACCESS_KEY="$AWS_SECRET_ACCESS_KEY_val" "$acme_bin" "${args[@]}" ;;
+        ali) Ali_Key="$Ali_Key_val" Ali_Secret="$Ali_Secret_val" "$acme_bin" "${args[@]}" ;;
+        linode_v4) LINODE_V4_API_KEY="$LINODE_V4_API_KEY_val" "$acme_bin" "${args[@]}" ;;
+        freedns) FREEDSNS_User="$FREEDSNS_User_val" FREEDSNS_Password="$FREEDSNS_Password_val" "$acme_bin" "${args[@]}" ;;
+        he) HE_Username="$HE_Username_val" HE_Password="$HE_Password_val" "$acme_bin" "${args[@]}" ;;
+        namesilo) Namesilo_Key="$Namesilo_Key_val" "$acme_bin" "${args[@]}" ;;
+        dgon) DO_API_KEY="$DO_API_KEY_val" "$acme_bin" "${args[@]}" ;;
+        namecom) Namecom_Username="$Namecom_Username_val" Namecom_Token="$Namecom_Token_val" "$acme_bin" "${args[@]}" ;;
+      esac || issue_rc=$?
     else
       echo "[vhost][ISSUE] Use Webroot to issue certificates for all domains in one go..."
-      args=( --issue --server letsencrypt -d "$primary" )
-      for d in "${others[@]}"; do args+=( -d "$d" ); done
-      args+=( --webroot "$site_root" --keylength ec-256 )
-      "$acme_bin" "${args[@]}" || true
+      "$acme_bin" "${args[@]}" --webroot "$site_root" || issue_rc=$?
     fi
 
-    "$acme_bin" --install-cert -d "$primary" \
-      --ecc \
-      --key-file       "$ssl_dir/key.pem" \
-      --fullchain-file "$ssl_dir/cert.pem" \
-      --reloadcmd      "true" || true
-
-    if [[ -s "$ssl_dir/key.pem" && -s "$ssl_dir/cert.pem" ]]; then
+    # acme.sh returns 2 on a skipped issue. Reuse only a complete ECC certificate and key.
+    local ecc_dir="${CERT_HOME:-${LE_CONFIG_HOME:-$acme_home}}/${primary}_ecc"
+    if [[ $issue_rc -eq 0 || ( $issue_rc -eq 2 && -s "$ecc_dir/fullchain.cer" && -s "$ecc_dir/$primary.key" ) ]] &&
+       "$acme_bin" --install-cert -d "$primary" --ecc \
+         --key-file "$ssl_dir/key.pem" --fullchain-file "$ssl_dir/cert.pem" --reloadcmd "true" &&
+       [[ -s "$ssl_dir/key.pem" && -s "$ssl_dir/cert.pem" ]]; then
       cert_success=1
       echo "[vhost][OK]：$primary -> $ssl_dir"
 
@@ -3389,7 +3387,7 @@ EOF
  
       update_ssl_paths_single_dir "$conf" "$ssl_dir"
     else
-      echo "[vhost][WARN] Certificate issuance was unsuccessful and will be treated as no certificate requested."
+      echo "[vhost][WARN] Certificate issuance or installation failed. The site remains on HTTP."
     fi
   fi
 
@@ -3831,7 +3829,7 @@ EOF
       else
         echo "[proxy][ISSUE] Issuing certificate with webroot: $site_root"
         if "$acme_bin" --issue --server letsencrypt -d "$public_domain" \
-            --webroot "$site_root" --keylength ec-256; then
+            --webroot "$site_root" --keylength ec-384; then
           issue_ok=1
         else
           echo "[proxy][ERROR] Certificate issuance failed for ${public_domain}."
@@ -7119,11 +7117,11 @@ install_cert_to_dir() {
   mkdir -p "$ssl_dir"
 
   log "📥 Installing cert to: $ssl_dir"
-  "$acme_bin" --install-cert -d "$domain" \
-    --ecc \
-    --key-file       "$ssl_dir/key.pem" \
-    --fullchain-file "$ssl_dir/cert.pem" \
-    --reloadcmd      "true" || true
+  if ! "$acme_bin" --install-cert -d "$domain" --ecc \
+      --key-file "$ssl_dir/key.pem" --fullchain-file "$ssl_dir/cert.pem" --reloadcmd "true"; then
+    log "❌ Install failed: $domain"
+    return 1
+  fi
 
   if [ -s "$ssl_dir/key.pem" ] && [ -s "$ssl_dir/cert.pem" ]; then
     touch "$FLAG"
@@ -7215,10 +7213,12 @@ while IFS= read -r -d '' full; do
       else
         log "🔁 Domain cert needs renew (threshold=$THRESH_DOMAIN_DAYS): $primary"
       fi
+      # Renew with the saved challenge settings. Recent acme.sh versions migrate unpinned P-256 keys to P-384.
       if "$acme_bin" --renew -d "$primary" --ecc --force; then
         ssl_dir="$SSL_BASE/$primary"
-        install_cert_to_dir "$primary" "$ssl_dir"
+        install_cert_to_dir "$primary" "$ssl_dir" || renew_failed=1
       else
+        renew_failed=1
         log "❌ Renew failed: $primary"
       fi
     fi
@@ -7319,7 +7319,7 @@ issue_unmanaged_domain() {
   done
 
   log "[issue] Using webroot $webroot: $domain"
-  if "$acme_bin" "${issue_args[@]}" --webroot "$webroot" --keylength ec-256; then
+  if "$acme_bin" "${issue_args[@]}" --webroot "$webroot" --keylength ec-384; then
     install_cert_to_dir "$domain" "$ssl_dir"
   else
     log "[error] Issue failed: $domain"
@@ -7371,7 +7371,7 @@ process_installed_certificate() {
 
 log "Scanning deployed Nginx certs under: $SSL_BASE"
 while IFS= read -r -d '' cert_file; do
-  process_installed_certificate "$cert_file"
+  process_installed_certificate "$cert_file" || renew_failed=1
 done < <(find "$SSL_BASE" -mindepth 2 -maxdepth 2 -type f -name cert.pem -print0 2>/dev/null)
 
 if [ -n "$FORCE_DOMAIN" ] && [ "$force_found" -eq 0 ]; then
@@ -7384,9 +7384,13 @@ fi
 
 if [ -f "$FLAG" ]; then
   log "♻️ Restart nginx due to cert updates..."
-  systemctl restart nginx || renew_failed=1
+  if systemctl restart nginx; then
+    log "✅ nginx restarted."
+  else
+    renew_failed=1
+    log "❌ nginx restart failed."
+  fi
   rm -f "$FLAG"
-  log "✅ nginx restarted."
 else
   log "ℹ️ No cert installed. nginx restart not needed."
 fi
@@ -8224,7 +8228,7 @@ case "$choosenginx" in
 
     bash /root/.acme.sh/acme.sh --set-default-ca --server letsencrypt
     if [ ! -s /root/.acme.sh/ca/acme-v02.api.letsencrypt.org/account.key ]; then
-      /root/.acme.sh/acme.sh --register-account -m 1@gmail.com --server letsencrypt
+      /root/.acme.sh/acme.sh --register-account -m 1@gmail.com --server letsencrypt --accountkeylength ec-384
     fi
 
 

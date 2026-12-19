@@ -1,6 +1,6 @@
-# lowphp deployment with WNMP v1.78
+# lowphp deployment with WNMP v1.79
 
-[中文说明](lowphp.zh.md) · Updated 2026-12-17
+[中文说明](lowphp.zh.md) · Updated 2026-12-19
 
 WNMP provides PHP 8.6 and Nginx integration for lowphp applications. Nginx handles HTTPS, static files and request forwarding; the lowphp application runs as a resident service on a Unix socket. Deploy and start the application using its own launcher.
 
@@ -16,7 +16,7 @@ For a complete stack installation, run:
 wnmp install
 ```
 
-Choose `php8.6 (lowphp)` and install Nginx. WNMP v1.78 defaults to PHP 8.6.1 and Nginx 1.31.11. Other components can be selected according to the application requirements.
+Choose `php8.6 (lowphp)` and install Nginx. WNMP v1.79 defaults to PHP 8.6.1 and Nginx 1.31.11. Other components can be selected according to the application requirements.
 
 Components can also be installed separately:
 
@@ -44,7 +44,7 @@ Enter the domain names and web-root directory, then select the runtime:
 
 Enter `2` for lowphp and follow the certificate prompts. Pressing Enter selects PHP-FPM. A lowphp site includes `lowphp.conf`; a PHP-FPM site includes `enable-php.conf`.
 
-HTTP and HTTPS use the selected runtime. Certificate issuance enables HTTPS when successful; otherwise the site remains available over HTTP.
+HTTP and HTTPS use the selected runtime. WNMP requests `ec-384` keys for new certificates. HTTPS is enabled only after installation succeeds. If issuance or installation fails, the site stays on HTTP. If automatic renewal is enabled, run `wnmp ssl rewrite` after upgrading to refresh the renewal script.
 
 All domain aliases entered for one virtual host share the first domain's socket. A custom web-root name does not change the socket name. Separate virtual hosts use separate upstreams and sockets.
 

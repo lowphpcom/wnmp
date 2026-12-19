@@ -1,6 +1,6 @@
-# WNMP v1.78 lowphp 部署说明
+# WNMP v1.79 lowphp 部署说明
 
-[English](lowphp.md) · 更新于 2026-12-17
+[English](lowphp.md) · 更新于 2026-12-19
 
 WNMP 为 lowphp 应用提供 PHP 8.6 和 Nginx 接入环境。Nginx 负责 HTTPS、静态文件和请求转发，lowphp 应用通过 Unix socket 提供常驻服务。应用使用自身的启动器部署并启动。
 
@@ -16,7 +16,7 @@ WNMP 为 lowphp 应用提供 PHP 8.6 和 Nginx 接入环境。Nginx 负责 HTTPS
 wnmp install
 ```
 
-选择 `php8.6 (lowphp)`，并安装 Nginx。WNMP v1.78 默认提供 PHP 8.6.1 和 Nginx 1.31.11，其他组件按应用需求选择。
+选择 `php8.6 (lowphp)`，并安装 Nginx。WNMP v1.79 默认提供 PHP 8.6.1 和 Nginx 1.31.11，其他组件按应用需求选择。
 
 也可以分别安装组件：
 
@@ -44,7 +44,7 @@ wnmp vhost
 
 输入 `2` 选择 lowphp，再按提示设置证书；直接回车选择 PHP-FPM。lowphp 站点加载 `lowphp.conf`，PHP-FPM 站点加载 `enable-php.conf`。
 
-HTTP 和 HTTPS 均使用所选运行模式。证书签发成功后启用 HTTPS，未签发成功时站点保留 HTTP 服务。
+HTTP 和 HTTPS 均使用所选运行模式。新证书使用 `ec-384`。证书安装成功后才启用 HTTPS，签发或安装失败时站点保留 HTTP 服务。已启用自动续签的服务器升级后请运行 `wnmp ssl rewrite` 刷新续签脚本。
 
 同一次输入的多个域名共用第一个域名对应的 socket。自定义站点目录名不会改变 socket 名称，分别创建的站点使用各自独立的上游和 socket。
 
