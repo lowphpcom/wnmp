@@ -374,8 +374,13 @@ def protect(match):
         return block
     if 'error_log /var/log/wnmp/nginx_auth_error.log error;' in lines and 'auth_delay 2s;' in lines:
         return block
-    if (app == 'phpmyadmin' and path != root / 'nginx.conf') or re.search(
-            r'^\s*(?:auth_delay|error_log|open_file_cache|auth_request|satisfy|location)\s', body, re.M):
+    # A domain must already serve phpMyAdmin with WNMP's standard PHP handler.
+    if app == 'phpmyadmin' and path != root / 'nginx.conf':
+        expected = ['include enable-php.conf;', 'auth_basic "WebDAV Authentication";', key]
+        if sorted(line for line in lines if line and not line.startswith('#')) != sorted(expected):
+            print('[WARN] Custom auth settings, skipped', path)
+            return block
+    if re.search(r'^\s*(?:auth_delay|error_log|open_file_cache|auth_request|satisfy|location)\s', body, re.M):
         print('[WARN] Custom auth settings, skipped', path)
         return block
     # PHP has a nested regex location. A parent location's rewrite rules do not run there.
@@ -3380,7 +3385,7 @@ EOF
   REDIR_WWW_SSL="$(cat <<EOF
 # BEGIN AUTO-HTTPS-REDIRECT
     if (\$scheme != https) {
-        return 301 https://www.$primary\$request_uri;
+        return 301 https://www.$bare_primary\$request_uri;
     }
     if (\$host !~* ^www\.) {
         return 301 https://www.\$host\$request_uri;

@@ -75,7 +75,11 @@ New installations configure Fail2ban automatically. On existing servers, run `wn
 
 Nginx delays Basic Auth 401 responses by two seconds. The `wnmp-nginx-auth` jail counts unknown users and incorrect passwords across both services. The initial browser challenge does not count. Five failures from one IP in 10 minutes trigger a one-hour ban. Repeat bans can grow to seven days. The authentication log at `/var/log/wnmp/nginx_auth_error.log` rotates daily with seven archives.
 
-Direct connections from a banned IP are blocked on TCP ports 80 and 443 across all sites. Nginx also checks the client IP on WebDAV and the default server hosting phpMyAdmin. Behind Cloudflare, keep the trusted proxy ranges current with `wnmp cf`. Check that the log shows the visitor IP before enabling bans. An incorrect proxy setup can block other visitors.
+Direct connections from a banned IP are blocked on TCP ports 80 and 443 across all sites. Nginx also checks the client IP on WebDAV paths and on default and named virtual hosts that serve phpMyAdmin. Behind Cloudflare, keep the trusted proxy ranges current with `wnmp cf`. Check that the log shows the visitor IP before enabling bans. An incorrect proxy setup can block other visitors.
+
+For named virtual hosts, WNMP protects existing standard `/phpmyadmin/` authentication blocks and keeps the current document root and password file. It does not expose phpMyAdmin on other sites. If you already have v1.80, run `wnmp update force` once your download source carries the fix, then run `wnmp fail2ban`.
+
+This revision also fixes `wnmp vhost`. New HTTP-to-HTTPS redirects add the www prefix only once, regardless of which domain you enter first. Existing redirects are unchanged.
 
 Use `wnmp status` to inspect both jails. To lift a ban, replace the example address with the blocked IP.
 

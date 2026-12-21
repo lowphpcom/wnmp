@@ -71,7 +71,11 @@ LowPHP 默认将 `/sse` 和 `/sse/…` 转发到 `/home/lowphp/runtime/sse/<主�
 
 Nginx 延迟 2 秒返回 Basic Auth 的 401 响应。`wnmp-nginx-auth` 只累计两个入口的用户名不存在和密码错误，浏览器首次弹出登录框不计数。同一 IP 在 10 分钟内累计失败 5 次，首次封禁 1 小时，重复违规最长封禁 7 天。认证日志 `/var/log/wnmp/nginx_auth_error.log` 按天轮转，保留 7 份。
 
-直连时，防火墙会阻止该 IP 访问本机所有站点的 TCP 80 和 443 端口。Nginx 还会在 WebDAV 路径和托管 phpMyAdmin 的默认站点检查访客 IP。使用 Cloudflare 时，可用 `wnmp cf` 维护可信代理网段。启用封禁前请确认日志记录的是真实访客 IP，以免误封代理节点。
+直连时，防火墙会阻止该 IP 访问本机所有站点的 TCP 80 和 443 端口。Nginx 还会在 WebDAV 路径以及托管 phpMyAdmin 的默认站点和域名虚拟主机上检查访客 IP。使用 Cloudflare 时，可用 `wnmp cf` 维护可信代理网段。启用封禁前请确认日志记录的是真实访客 IP，以免误封代理节点。
+
+WNMP 只为域名站点已有的标准 `/phpmyadmin/` 认证块补齐防护，保留站点目录和密码文件。其他站点不会新增入口。已安装初版 v1.80 的用户，可在下载源同步后执行 `wnmp update force` 获取修订版，再运行 `wnmp fail2ban`。
+
+同版本修复还更新了 `wnmp vhost`。新建站点时，无论先输入裸域名还是 www 域名，HTTP 转 HTTPS 都不会重复添加 www。已有站点的跳转规则保持不变。
 
 运行 `wnmp status` 可查看两项防护状态。手动解封时，请将示例地址换成实际被封禁的 IP。
 
