@@ -53,19 +53,36 @@ WNMP 并不是“把 Nginx + PHP + MariaDB 打成容器”，而是为了在干�
 <pre style="color:#DC2626;">chown -R www:www /home/wwwroot/站点目录</pre>
 <p style="color:#DC2626;">执行前请确认路径无误。必须完成权限组切换，网站才能正常运行。</p>
 
-## lowphp 部署支持 — WNMP v1.79
+## lowphp 部署支持 — WNMP v1.80
 
 PHP 8.6 安装和更新现显示 `php8.6 (lowphp)`。新建虚拟主机在输入域名和站点目录后，新增 **1）PHP-FPM**（默认）、**2）lowphp** 菜单。PHP-FPM 加载 `enable-php.conf`；lowphp 只加载 `lowphp.conf`，自动生成主域名独立上游，转发到 `/home/lowphp/runtime/socks/<主域名>.sock`。HTTP、证书签发成功的 HTTPS，以及签发失败回退 HTTP 均遵循所选模式。
 
 LowPHP 默认将 `/sse` 和 `/sse/…` 转发到 `/home/lowphp/runtime/sse/<主域名>.sock`，别名共用主域名的套接字。SSE 关闭代理缓冲、缓存和 gzip，两次读取之间的超时为 75 秒。请在 LowPHP 运行端启用该站点的事件服务，确保 Nginx 用户能连接套接字，并在空闲时以小于 75 秒的间隔发送心跳。缺少 SSE 套接字时，流请求会返回 502。
 
-脚本只升级已知的原版 `lowphp.conf`，保留自定义文件和符号链接。已有自定义配置请核对 SSE 路由。新建站点默认同源，不预设业务路由或跨域白名单。
+脚本只升级已知的原版 `lowphp.conf`，保留自定义文件和符号链接。已有自定义配置请核对 SSE 路由。新建站点默认同源。首页优先返回 `/index.html`，文件不存在时转到 `/home/main/index`。
 
 `/low`、`/runtime` 的目录禁止访问规则放在运行模式处理规则之前。Nginx 备份保留 `lowphp.conf`。只要已有 `/home/passwd/.default`，Nginx 安装/更新及 phpMyAdmin 设置就直接复用，不再询问密码或覆盖文件；没有该文件且安装了 phpMyAdmin 时仍须设置密码。Nginx 默认版本为 **1.31.11**。
 
 生成配置、socket 权限及升级步骤见 [lowphp 部署说明](docs/lowphp.zh.md)。WNMP 负责准备 PHP 和 Nginx 接入；lowphp 应用需要另行部署并启动。
 
+## SSH 与 Nginx Basic Auth 防护
+
+新安装时自动配置 Fail2ban。已有服务器请先运行 `wnmp update`，再运行 `wnmp fail2ban`（菜单 16）。WNMP 会备份并更新能识别的 WebDAV 和 phpMyAdmin 配置，检查 Nginx 和 Fail2ban 配置后再重载。请根据提示检查跳过的自定义配置和符号链接。
+
+Nginx 延迟 2 秒返回 Basic Auth 的 401 响应。`wnmp-nginx-auth` 只累计两个入口的用户名不存在和密码错误，浏览器首次弹出登录框不计数。同一 IP 在 10 分钟内累计失败 5 次，首次封禁 1 小时，重复违规最长封禁 7 天。认证日志 `/var/log/wnmp/nginx_auth_error.log` 按天轮转，保留 7 份。
+
+直连时，防火墙会阻止该 IP 访问本机所有站点的 TCP 80 和 443 端口。Nginx 还会在 WebDAV 路径和托管 phpMyAdmin 的默认站点检查访客 IP。使用 Cloudflare 时，可用 `wnmp cf` 维护可信代理网段。启用封禁前请确认日志记录的是真实访客 IP，以免误封代理节点。
+
+运行 `wnmp status` 可查看两项防护状态。手动解封时，请将示例地址换成实际被封禁的 IP。
+
+```sh
+fail2ban-client status wnmp-nginx-auth
+fail2ban-client set wnmp-nginx-auth unbanip 192.0.2.10
+```
+
 ## 更新记录
+
+v1.80 2026-12-21 Fail2ban 在 SSH 防护的基础上新增 WebDAV 和 phpMyAdmin 防护。同一 IP 在 10 分钟内输错用户名或密码共 5 次，首次封禁 1 小时，重复违规最长封禁 7 天。LowPHP 的 `/sse` 事件流改用站点独立套接字，新建 LowPHP 站点默认仅允许同源访问。已有服务器请先执行 `wnmp update`，再执行 `wnmp fail2ban`，最后用 `wnmp status` 查看两项防护状态。
 
 v1.79 2026-12-19 acme.sh 证书签发与续签更新。域名、反向代理、IP 短期证书和旧站点补签统一使用 `ec-384`。新建站点签发失败时跳过安装，继续提供 HTTP 服务。已有用户请运行 `wnmp update`。已启用自动续签的服务器还需运行 `wnmp ssl rewrite`，刷新每日续签脚本。
 
@@ -261,6 +278,7 @@ bash wnmp.sh
 | 正常安装 | `wnmp` |
 | 独立安装 | `wnmp install nginx` / `wnmp install php` / `wnmp install mariadb` / `wnmp install phpmyadmin` |
 | 查看状态 | `wnmp status` |
+| SSH 与 Nginx Basic Auth 防护 | `wnmp fail2ban` |
 | SSH 密钥登录 | `wnmp sshkey` |
 | 添加 WebDAV 账号 | `wnmp webdav` |
 | 创建虚拟主机（含证书） | `wnmp vhost` |

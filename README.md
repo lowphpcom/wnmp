@@ -57,19 +57,36 @@ Therefore, WNMP is recommended for use on KVM virtual machines, cloud servers, o
 <pre style="color:#DC2626;">chown -R www:www /home/wwwroot/your-site</pre>
 <p style="color:#DC2626;">Confirm that the path is correct before running the command. The ownership change must be applied for the site to run normally.</p>
 
-## lowphp Deployment — WNMP v1.79
+## lowphp Deployment — WNMP v1.80
 
 PHP 8.6 installation and update now display `php8.6 (lowphp)`. New virtual hosts offer **1) PHP-FPM** (default) and **2) lowphp** after the domain and web-root prompts. PHP-FPM includes `enable-php.conf`; lowphp includes only `lowphp.conf`, creates a named upstream for the primary domain, and forwards requests through `/home/lowphp/runtime/socks/<primary-domain>.sock`. The selection applies to HTTP, successful HTTPS issuance and certificate-failure fallback.
 
 LowPHP routes `/sse` and `/sse/…` to `/home/lowphp/runtime/sse/<primary-domain>.sock` by default. Aliases share the primary socket. SSE disables response buffering, caching and gzip. Enable the site's event service in LowPHP, grant the Nginx worker access to its socket and send idle heartbeats more frequently than the 75-second read timeout. A missing SSE socket causes a 502 for stream requests.
 
-WNMP upgrades only known stock versions of `lowphp.conf`. It preserves custom files and symlinks, so check SSE routing separately for those configurations. New sites default to same-origin access without application-specific routes or a CORS allowlist.
+WNMP upgrades only known stock versions of `lowphp.conf`. It preserves custom files and symlinks, so check SSE routing separately for those configurations. New sites default to same-origin access. The home page serves `/index.html` when present and falls back to `/home/main/index`.
 
 The `/low` and `/runtime` directory-denial rule now precedes runtime handlers. Nginx backups preserve `lowphp.conf`. If `/home/passwd/.default` already exists, Nginx installation/update and phpMyAdmin setup reuse it without prompting for or overwriting the password. A missing file still requires a new password when phpMyAdmin is installed. The default Nginx version is **1.31.11**.
 
 See the [lowphp deployment guide](docs/lowphp.md) for the generated configuration, socket permissions and upgrade steps. WNMP prepares PHP and Nginx integration; deploy and start the lowphp application separately.
 
+## Fail2ban for SSH and Nginx Basic Auth
+
+New installations configure Fail2ban automatically. On existing servers, run `wnmp update`, then `wnmp fail2ban` (menu 16). WNMP backs up recognized WebDAV and phpMyAdmin settings before updating them. It checks both configurations before reloading. Review any warnings for customized locations or symlinks.
+
+Nginx delays Basic Auth 401 responses by two seconds. The `wnmp-nginx-auth` jail counts unknown users and incorrect passwords across both services. The initial browser challenge does not count. Five failures from one IP in 10 minutes trigger a one-hour ban. Repeat bans can grow to seven days. The authentication log at `/var/log/wnmp/nginx_auth_error.log` rotates daily with seven archives.
+
+Direct connections from a banned IP are blocked on TCP ports 80 and 443 across all sites. Nginx also checks the client IP on WebDAV and the default server hosting phpMyAdmin. Behind Cloudflare, keep the trusted proxy ranges current with `wnmp cf`. Check that the log shows the visitor IP before enabling bans. An incorrect proxy setup can block other visitors.
+
+Use `wnmp status` to inspect both jails. To lift a ban, replace the example address with the blocked IP.
+
+```sh
+fail2ban-client status wnmp-nginx-auth
+fail2ban-client set wnmp-nginx-auth unbanip 192.0.2.10
+```
+
 ## Update Log
+
+v1.80 2026-12-21 Fail2ban now protects WebDAV and phpMyAdmin alongside SSH. Five failed Basic Auth attempts from one IP in 10 minutes trigger a one-hour ban. Repeat bans can last up to seven days. LowPHP now routes `/sse` streams through a per-site socket. New LowPHP sites default to same-origin access. On existing servers, run `wnmp update`, then `wnmp fail2ban`. Check both jails with `wnmp status`.
 
 v1.79 2026-12-19 acme.sh certificate issuance and renewal. WNMP now requests `ec-384` keys for domains, reverse proxies, short-lived IP certificates and sites missing an acme.sh record. If issuance fails, new sites skip certificate installation and keep serving HTTP. Run `wnmp update` to upgrade. If automatic renewal is enabled, run `wnmp ssl rewrite` afterwards to refresh the daily renewal script.
 
@@ -268,6 +285,7 @@ Please execute commands using the root account on a completely clean system.
 | Normal Installation | `wnmp` |
 | Standalone Installation | `wnmp install nginx` / `wnmp install php` / `wnmp install mariadb` / `wnmp install phpmyadmin` |
 | Check Status | `wnmp status` |
+| Fail2ban for SSH and Nginx Basic Auth | `wnmp fail2ban` |
 | SSH Key Login | `wnmp sshkey` |
 | Add WebDAV Account | `wnmp webdav` |
 | Create New Virtual Host (with SSL) | `wnmp vhost` |

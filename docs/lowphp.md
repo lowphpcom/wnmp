@@ -1,6 +1,6 @@
-# lowphp deployment with WNMP v1.79
+# lowphp deployment with WNMP v1.80
 
-[中文说明](lowphp.zh.md) · Updated 2026-12-19
+[中文说明](lowphp.zh.md) · Updated 2026-12-21
 
 WNMP provides PHP 8.6 and Nginx integration for lowphp applications. Nginx handles HTTPS, static files and request forwarding; the lowphp application runs as a resident service on a Unix socket. Deploy and start the application using its own launcher.
 
@@ -16,7 +16,7 @@ For a complete stack installation, run:
 wnmp install
 ```
 
-Choose `php8.6 (lowphp)` and install Nginx. WNMP v1.79 defaults to PHP 8.6.1 and Nginx 1.31.11. Other components can be selected according to the application requirements.
+Choose `php8.6 (lowphp)` and install Nginx. WNMP v1.80 defaults to PHP 8.6.1 and Nginx 1.31.11. Other components can be selected according to the application requirements.
 
 Components can also be installed separately:
 
@@ -26,6 +26,8 @@ wnmp install nginx
 ```
 
 PHP 8.6 uses built-in OPcache, Redis and APCu development sources pinned to specific commits with SHA256 verification, and stable inotify. This PHP configuration does not load Swoole. PIE is downloaded and validated during each PHP installation.
+
+WNMP v1.80 adds Fail2ban protection for WebDAV and phpMyAdmin. For an existing installation, run `wnmp update`, then `wnmp fail2ban`. Use `wnmp status` to verify `sshd` and `wnmp-nginx-auth`. [Ban policy and manual unblocking](../README.md#fail2ban-for-ssh-and-nginx-basic-auth)
 
 ## 2. Create the virtual host
 
@@ -66,8 +68,14 @@ server {
     server_name api.example.com;
     set $lowphp_upstream wnmp_lowphp_api.example.com;
     root /home/wwwroot/api.example.com;
-    index index.html index.php;
+    index index.html;
     location ~* ^/(low|runtime)(/|$) { deny all; }
+    proxy_hide_header Access-Control-Allow-Origin;
+    proxy_hide_header Access-Control-Allow-Credentials;
+    proxy_hide_header Access-Control-Allow-Methods;
+    proxy_hide_header Access-Control-Allow-Headers;
+    proxy_hide_header Access-Control-Max-Age;
+    proxy_hide_header Access-Control-Expose-Headers;
     include lowphp.conf;
 }
 ```
@@ -78,7 +86,11 @@ The shared `/usr/local/nginx/lowphp.conf` serves existing static files and forwa
 
 The `low` and `runtime` directories are protected by the directory-denial rule. A lowphp virtual host does not include `enable-php.conf` or enable public-directory download mode. WebDAV is optional.
 
-The proxy uses HTTP/1.1 with keepalive and forwards Host, Authorization, client IP and protocol information. Connect timeout is 5 seconds; send and read timeouts are 60 seconds. Configure allowed CORS origins and preflight responses in the application so response headers have one authoritative source.
+The main proxy uses HTTP/1.1 with keepalive and forwards Host, Authorization, the client IP and the protocol. The connection timeout is 5 seconds. Send and read timeouts are 60 seconds. At `/`, Nginx serves `/index.html` first and falls back to `/home/main/index` with the query string intact. The alias `/home/mian/index` also resolves to that route.
+
+New LowPHP sites hide upstream CORS headers by default. Configure allowed origins and preflight responses in the virtual host if the site needs cross-origin access. WNMP upgrades recognized stock copies of `lowphp.conf` and preserves custom files and symlinks. Review existing virtual hosts separately.
+
+Requests to `/sse` and `/sse/…` use `/home/lowphp/runtime/sse/api.example.com.sock`. Aliases share this socket. Nginx disables response buffering, caching and gzip for these streams. Enable the event service and send heartbeats less than 75 seconds apart. A missing socket causes a 502 on the stream.
 
 ## 4. Start the application and set permissions
 

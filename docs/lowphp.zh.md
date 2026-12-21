@@ -1,6 +1,6 @@
-# WNMP v1.79 lowphp 部署说明
+# WNMP v1.80 lowphp 部署说明
 
-[English](lowphp.md) · 更新于 2026-12-19
+[English](lowphp.md) · 更新于 2026-12-21
 
 WNMP 为 lowphp 应用提供 PHP 8.6 和 Nginx 接入环境。Nginx 负责 HTTPS、静态文件和请求转发，lowphp 应用通过 Unix socket 提供常驻服务。应用使用自身的启动器部署并启动。
 
@@ -16,7 +16,7 @@ WNMP 为 lowphp 应用提供 PHP 8.6 和 Nginx 接入环境。Nginx 负责 HTTPS
 wnmp install
 ```
 
-选择 `php8.6 (lowphp)`，并安装 Nginx。WNMP v1.79 默认提供 PHP 8.6.1 和 Nginx 1.31.11，其他组件按应用需求选择。
+选择 `php8.6 (lowphp)`，并安装 Nginx。WNMP v1.80 默认提供 PHP 8.6.1 和 Nginx 1.31.11，其他组件按应用需求选择。
 
 也可以分别安装组件：
 
@@ -26,6 +26,8 @@ wnmp install nginx
 ```
 
 PHP 8.6 使用内置 OPcache、固定提交并校验 SHA256 的 Redis/APCu 开发源码，以及 inotify 稳定版。该 PHP 配置不加载 Swoole。每次安装 PHP 时都会下载并验证 PIE。
+
+WNMP v1.80 新增 WebDAV 和 phpMyAdmin 的 Fail2ban 防护。已有服务器请依次执行 `wnmp update`、`wnmp fail2ban`，再用 `wnmp status` 核对 `sshd` 和 `wnmp-nginx-auth`。[封禁规则和手动解封](../README.zh.md#ssh-与-nginx-basic-auth-防护)
 
 ## 2. 创建虚拟主机
 
@@ -66,8 +68,14 @@ server {
     server_name api.example.com;
     set $lowphp_upstream wnmp_lowphp_api.example.com;
     root /home/wwwroot/api.example.com;
-    index index.html index.php;
+    index index.html;
     location ~* ^/(low|runtime)(/|$) { deny all; }
+    proxy_hide_header Access-Control-Allow-Origin;
+    proxy_hide_header Access-Control-Allow-Credentials;
+    proxy_hide_header Access-Control-Allow-Methods;
+    proxy_hide_header Access-Control-Allow-Headers;
+    proxy_hide_header Access-Control-Max-Age;
+    proxy_hide_header Access-Control-Expose-Headers;
     include lowphp.conf;
 }
 ```
@@ -78,7 +86,11 @@ server {
 
 `low` 和 `runtime` 目录由禁止访问规则保护。lowphp 虚拟主机不加载 `enable-php.conf`，不启用公开目录下载模式，可按需选择 WebDAV。
 
-代理使用 HTTP/1.1 和 keepalive，转发 Host、Authorization、客户端 IP 和协议信息。连接超时为 5 秒，发送和读取超时为 60 秒。CORS 允许来源及预检响应由应用配置，响应头统一由一处输出。
+常规代理使用 HTTP/1.1 和 keepalive，转发 Host、Authorization、客户端 IP 和协议信息。连接超时为 5 秒，发送和读取超时为 60 秒。访问首页时，Nginx 优先返回 `/index.html`，文件不存在时保留查询参数并转到 `/home/main/index`。`/home/mian/index` 别名也会转到该路由。
+
+新建 LowPHP 站点默认隐藏上游的 CORS 响应头。需要跨域时，请在虚拟主机中配置允许的来源和预检响应。WNMP 只升级能识别的原版 `lowphp.conf`，保留自定义文件和符号链接。已有虚拟主机请单独核对相关规则。
+
+`/sse` 和 `/sse/…` 请求使用 `/home/lowphp/runtime/sse/api.example.com.sock`，别名与主域名共用该套接字。Nginx 对事件流关闭响应缓冲、缓存和 gzip。请启用站点的事件服务，心跳间隔应小于 75 秒。缺少套接字时，事件流请求会返回 502。
 
 ## 4. 启动应用与设置权限
 

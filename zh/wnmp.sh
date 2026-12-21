@@ -3,7 +3,8 @@
 # Copyright (C) 2026 wnmp.org
 # Website: https://wnmp.org
 # License: GNU General Public License v3.0 (GPLv3)
-# Version: 1.79
+# Version: 1.80
+# v1.80 2026-12-21 Fail2ban 在 SSH 防护的基础上新增 WebDAV 和 phpMyAdmin 防护。同一 IP 在 10 分钟内输错用户名或密码共 5 次，首次封禁 1 小时，重复违规最长封禁 7 天。LowPHP 的 /sse 事件流改用站点独立套接字，新建 LowPHP 站点默认仅允许同源访问。已有服务器请先执行 wnmp update，再执行 wnmp fail2ban，最后用 wnmp status 查看两项防护状态。
 # v1.79 2026-12-19 acme.sh 证书签发与续签更新。域名、反向代理、IP 短期证书和旧站点补签统一使用 ec-384。新建站点签发失败时跳过安装，继续提供 HTTP 服务。已有用户请运行 wnmp update。已启用自动续签的服务器还需运行 wnmp ssl rewrite，刷新每日续签脚本。 https://letsencrypt.org/2026/12/03/crypto-algorithms/
 # v1.78 2026-12-17 PHP 安全更新。全新安装、单独安装 PHP 和 wnmp update php 的默认版本已更新为 PHP 8.2.37、8.3.38、8.4.29、8.5.14 和 8.6.1。已有用户请先运行 wnmp update 更新脚本，再运行 wnmp update php，按回车升级到当前 PHP 分支的安全版本。完成后用 php -v 核验。 https://www.php.net/archive/2026.php#2026-12-17-1
 # v1.77 2026-12-10 全新安装、单独安装 Nginx 和 wnmp update nginx 现默认使用 Nginx 1.31.11。该版本的 6 项安全修复见 Nginx 官方更新说明 https://nginx.org/en/CHANGES
@@ -103,7 +104,7 @@ green  " [init] WNMP one-click installer started"
 green  " [init] https://wnmp.org"
 green  " [init] Logs saved to: ${LOGFILE}"
 green  " [init] Start time: $(date '+%F %T')"
-  green  " [init] Version: 1.79"
+  green  " [init] Version: 1.80"
 green  "============================================================"
 echo
 sleep 1
@@ -144,7 +145,7 @@ usage() {
   wnmp sslcheck      # 安装证书续签脚本
   wnmp ssltest       # 执行ssl检测
   wnmp cf            # 安装cloudflare 真实IP更新任务
-  wnmp fail2ban      # 安装并配置 fail2ban
+  wnmp fail2ban      # 配置 SSH 和 Nginx Basic Auth 防护
   wnmp time sync     # 安装并启用系统时间同步
   wnmp time timezone [地区/城市] # 设置系统时区（默认：Asia/Shanghai）
   wnmp -h|--help     # 查看帮助
@@ -201,6 +202,148 @@ DNS_MENU
 
 dns_provider_command() { case "${1:-}" in cf|dp|cx|cloudns|gd|aws|ali|linode|linode_v4|freedns|he|namesilo|dgon|do|digitalocean|namecom|webroot) dns_provider_menu "$1" ;; *) dns_provider_menu ;; esac; }
 dns_get_value() { local k="$1" c="${ACME_HOME:-$HOME/.acme.sh}/account.conf" v="${!1:-}"; [[ -n "$v" ]] || [[ ! -f "$c" ]] || v="$(sed -n "s/^SAVED_${k}='\\(.*\\)'$/\\1/p" "$c" | tail -n1)"; printf '%s' "$v"; }
+# Keep authentication logs outside the web server's writable site directories.
+wnmp_prepare_auth_log() {
+  local log=/var/log/wnmp/nginx_auth_error.log
+  install -d -m 0751 /var/log/wnmp || return 1
+  [[ ! -L "$log" ]] || return 1
+  [[ -f "$log" ]] || install -m 0600 /dev/null "$log"
+}
+
+# Only migrate WNMP's own Basic Auth locations. Validate both services before reloading.
+wnmp_configure_nginx_auth() {
+  wnmp_prepare_auth_log || return 1
+  python3 - <<'PY'
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+root = Path('/usr/local/nginx')
+nginx = str(root / 'sbin/nginx')
+guard = 'if (-f /run/fail2ban/wnmp-nginx-auth/$remote_addr) { return 403; }'
+location = re.compile(r'^(?P<indent>[ \t]*)location \^~ /(?P<app>webdav|phpmyadmin)/ \{[ \t]*\n'
+                      r'(?P<body>.*?)^(?P=indent)\}[ \t]*$', re.M | re.S)
+changes = {}
+
+def protect(match):
+    block, indent, app, body = match.group(0, 'indent', 'app', 'body')
+    userfile = '.default' if app == 'phpmyadmin' else '.$host'
+    key = 'auth_basic_user_file /home/passwd/' + userfile + ';'
+    lines = [line.strip() for line in body.splitlines()]
+    if 'auth_basic "WebDAV Authentication";' not in lines or key not in lines:
+        print('[WARN] 保留自定义认证配置，跳过', path)
+        return block
+    if 'error_log /var/log/wnmp/nginx_auth_error.log error;' in lines and 'auth_delay 2s;' in lines:
+        return block
+    if (app == 'phpmyadmin' and path != root / 'nginx.conf') or re.search(
+            r'^\s*(?:auth_delay|error_log|open_file_cache|auth_request|satisfy|location)\s', body, re.M):
+        print('[WARN] 保留自定义认证配置，跳过', path)
+        return block
+    # PHP has a nested regex location. A parent location's rewrite rules do not run there.
+    prefix = indent if app == 'phpmyadmin' else indent + '    '
+    check = prefix + 'open_file_cache off;\n' + prefix + guard + '\n'
+    if app == 'phpmyadmin':
+        block = check + block
+    else:
+        block = block.replace('\n', '\n' + check, 1)
+    extra = ('\n' + indent + '    auth_delay 2s;\n' + indent +
+             '    error_log /var/log/wnmp/nginx_auth_error.log error;')
+    return re.sub(r'^[ \t]*' + re.escape(key) + r'[ \t]*$', lambda m: m[0] + extra,
+                  block, count=1, flags=re.M)
+
+for path in [root / 'nginx.conf', *sorted((root / 'vhost').glob('*.conf'))]:
+    if path.is_symlink() or not path.is_file():
+        print('[WARN] 非普通配置文件，跳过', path)
+        continue
+    original = path.read_bytes().decode('utf-8', 'surrogateescape')
+    updated = location.sub(protect, original)
+    if original != updated:
+        changes[path] = updated
+
+reload_nginx = bool(changes)
+changes[Path('/etc/fail2ban/action.d/wnmp-nginx-auth.conf')] = """[Definition]
+actionstart = install -d -m 0755 /run/fail2ban/wnmp-nginx-auth
+actionban = touch /run/fail2ban/wnmp-nginx-auth/<ip>
+actionunban = rm -f /run/fail2ban/wnmp-nginx-auth/<ip>
+"""
+changes[Path('/etc/fail2ban/jail.d/wnmp-nginx-auth.local')] = """[wnmp-nginx-auth]
+enabled = true
+filter = nginx-http-auth
+backend = auto
+logpath = /var/log/wnmp/nginx_auth_error.log
+usedns = no
+port = http,https
+maxretry = 5
+findtime = 600
+bantime = 3600
+bantime.increment = true
+bantime.maxtime = 604800
+action = wnmp-nginx-auth
+         %(action_)s
+"""
+changes[Path('/etc/logrotate.d/wnmp-nginx-auth')] = """/var/log/wnmp/nginx_auth_error.log {
+    daily
+    rotate 7
+    missingok
+    notifempty
+    compress
+    delaycompress
+    create 0600 root root
+    postrotate
+        if [ -s /usr/local/nginx/nginx.pid ]; then
+            /usr/local/nginx/sbin/nginx -s reopen
+        fi
+    endscript
+}
+"""
+
+backups = {}
+try:
+    for path, content in changes.items():
+        if path.is_symlink():
+            raise RuntimeError(str(path))
+        data = content.encode('utf-8', 'surrogateescape')
+        if path.exists() and path.read_bytes() == data:
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+            tmp.write(data)
+        try:
+            backup = None
+            if path.exists():
+                backup = str(path) + '.wnmp-' + Path(tmp.name).name + '.bak'
+                original = path.stat()
+                os.chown(tmp.name, original.st_uid, original.st_gid)
+                shutil.copymode(path, tmp.name)
+                os.link(path, backup)
+            else:
+                os.chmod(tmp.name, 0o644)
+            os.replace(tmp.name, path)
+            backups[path] = backup
+        finally:
+            if os.path.exists(tmp.name):
+                os.unlink(tmp.name)
+    subprocess.run([nginx, '-t'], check=True)
+    subprocess.run(['fail2ban-client', '-t'], check=True)
+    pid = root / 'nginx.pid'
+    if reload_nginx and pid.is_file() and pid.read_text().strip().isdigit():
+        subprocess.run([nginx, '-s', 'reload'], check=True)
+except BaseException:
+    for path, backup in backups.items():
+        if backup:
+            os.replace(backup, path)
+        else:
+            path.unlink()
+    raise
+for backup in backups.values():
+    if backup:
+        print('[backup]', backup)
+PY
+}
+
 configure_fail2ban() {
   echo "=========================================="
   echo "[+] 正在安装并配置 fail2ban..."
@@ -211,9 +354,9 @@ configure_fail2ban() {
     env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u all_proxy \
       apt-get update >/dev/null 2>&1 || true
     env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u all_proxy \
-      apt-get install -y fail2ban python3-systemd >/dev/null 2>&1 || \
+      apt-get install -y fail2ban python3-systemd logrotate >/dev/null 2>&1 || \
     env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u all_proxy \
-      apt-get install -y fail2ban python3-systemd || true
+      apt-get install -y fail2ban python3-systemd logrotate || true
   else
     echo "[WARN] 未找到 apt-get，跳过 fail2ban 软件包安装。"
   fi
@@ -228,20 +371,29 @@ configure_fail2ban() {
   local FAIL2BAN_JAIL_DIR="/etc/fail2ban/jail.d"
   local FAIL2BAN_JAIL_FILE="${FAIL2BAN_JAIL_DIR}/wnmp-sshd.local"
 
-  install -d -m 0755 "$FAIL2BAN_CONFIG_DIR" "$FAIL2BAN_JAIL_DIR"
+  install -d -m 0755 "$FAIL2BAN_CONFIG_DIR" "$FAIL2BAN_JAIL_DIR" || return 1
   install -d -m 0755 /run/fail2ban /var/run/fail2ban 2>/dev/null || true
 
-  cat >"$FAIL2BAN_CONFIG_FILE" <<'EOF'
+  cat >"$FAIL2BAN_CONFIG_FILE" <<'EOF' || return 1
 [Definition]
 allowipv6 = auto
 EOF
-  cat >"$FAIL2BAN_JAIL_FILE" <<'EOF'
+  cat >"$FAIL2BAN_JAIL_FILE" <<'EOF' || return 1
 [sshd]
 enabled = true
 backend = systemd
 EOF
 
-  if ! fail2ban-client -t; then
+  local nginx_auth=0 auth_error=0
+  if [[ -x /usr/local/nginx/sbin/nginx && -f /usr/local/nginx/nginx.conf ]]; then
+    if wnmp_configure_nginx_auth; then
+      nginx_auth=1
+    else
+      echo "[WARN] Nginx 认证防护配置失败。" >&2
+      auth_error=1
+    fi
+  fi
+  if (( ! nginx_auth )) && ! fail2ban-client -t; then
     echo "[WARN] fail2ban 配置检测失败。"
     return 1
   fi
@@ -251,23 +403,29 @@ EOF
   systemctl reset-failed fail2ban 2>/dev/null || true
   systemctl enable fail2ban >/dev/null 2>&1 || systemctl enable fail2ban || true
 
-  echo "[*] 正在启动 fail2ban 服务..."
-  systemctl stop fail2ban 2>/dev/null || true
-  rm -f /run/fail2ban/fail2ban.sock /var/run/fail2ban/fail2ban.sock 2>/dev/null || true
-
-  if ! systemctl start fail2ban; then
-    systemctl restart fail2ban || true
+  if systemctl is-active --quiet fail2ban; then
+    fail2ban-client reload || return 1
+  else
+    systemctl start fail2ban || systemctl restart fail2ban || true
   fi
 
   local i
   for i in $(seq 1 30); do
-    if { [[ -S /run/fail2ban/fail2ban.sock ]] || [[ -S /var/run/fail2ban/fail2ban.sock ]]; } \
-      && fail2ban-client ping 2>/dev/null | grep -q "pong"; then
+    if fail2ban-client status sshd >/dev/null 2>&1 &&
+       { (( nginx_auth == 0 )) || fail2ban-client status wnmp-nginx-auth >/dev/null 2>&1; }; then
+      if (( auth_error )); then
+        fail2ban-client status sshd || true
+        return 1
+      fi
       echo "[OK] fail2ban 已配置并运行。"
       echo "  - ${FAIL2BAN_CONFIG_FILE}"
       echo "  - ${FAIL2BAN_JAIL_FILE}"
+      if (( nginx_auth )); then echo "  - /etc/fail2ban/jail.d/wnmp-nginx-auth.local"; fi
       echo
-      fail2ban-client status sshd || true
+      fail2ban-client status sshd || return 1
+      if (( nginx_auth )); then
+        fail2ban-client status wnmp-nginx-auth || return 1
+      fi
       return 0
     fi
     systemctl is-active --quiet fail2ban 2>/dev/null || systemctl start fail2ban 2>/dev/null || true
@@ -533,7 +691,7 @@ main_menu() {
  13) SSL 证书管理                        (wnmp ssl)
  14) 配置 ACME DNS API                   (wnmp dns)
  15) 安装cloudflare 真实IP更新任务       (wnmp cf)
- 16) 安装并配置 fail2ban                 (wnmp fail2ban)
+ 16) Fail2ban 防护 SSH 和 Nginx          (wnmp fail2ban)
  17) Nginx 反向代理管理                  (wnmp proxy)
  18) 升级 WNMP 脚本本体                  (wnmp update / wnmp update force)
  19) 时间管理                           (wnmp time)
@@ -603,6 +761,10 @@ status() {
       echo
       echo "▶ fail2ban sshd 封禁状态:"
       fail2ban-client status sshd || true
+      if [[ -f /etc/fail2ban/jail.d/wnmp-nginx-auth.local ]]; then
+        echo "▶ fail2ban Nginx Basic Auth 封禁状态:"
+        fail2ban-client status wnmp-nginx-auth || true
+      fi
     fi
   else
     echo "⚠️  未找到 fail2ban 服务。"
@@ -2059,6 +2221,7 @@ wnmp_webdav_inject_location() {
 
   wnmp_webdav_conf_has_location "$conf" && return 0
 
+  wnmp_prepare_auth_log || return 1
   wnmp_webdav_remove_location_blocks "$conf" || return 1
 
   site_root="$(wnmp_vhost_site_root_from_conf "$conf" || true)"
@@ -2073,6 +2236,8 @@ wnmp_webdav_inject_location() {
     }
 
     location ^~ /webdav/ {
+        open_file_cache off;
+        if (-f /run/fail2ban/wnmp-nginx-auth/$remote_addr) { return 403; }
         if ($server_port != 443) { return 403; }
         set $site_root __WNMP_SITE_ROOT__;
         alias $site_root/;
@@ -2082,6 +2247,8 @@ wnmp_webdav_inject_location() {
         default_type application/octet-stream;
         auth_basic "WebDAV Authentication";
         auth_basic_user_file /home/passwd/.$host;
+        auth_delay 2s;
+        error_log /var/log/wnmp/nginx_auth_error.log error;
         dav_methods PUT DELETE MKCOL COPY MOVE;
         dav_ext_methods PROPFIND OPTIONS LOCK UNLOCK;
         create_full_put_path on;
@@ -8139,6 +8306,7 @@ case "$choosenginx" in
     fi
 
     mkdir -p /home/wwwroot/default
+    wnmp_prepare_auth_log || exit 1
     mkdir -p /home/wwwlogs
     chown -R www:www /home/wwwroot
     chown -R www:www /home/wwwlogs
@@ -9056,10 +9224,14 @@ http {
         location = /phpmyadmin {
             return 301 /phpmyadmin/;
         }
+        open_file_cache off;
+        if (-f /run/fail2ban/wnmp-nginx-auth/$remote_addr) { return 403; }
         location ^~ /phpmyadmin/ {
             include enable-php.conf;
             auth_basic "WebDAV Authentication";
             auth_basic_user_file /home/passwd/.default;
+            auth_delay 2s;
+            error_log /var/log/wnmp/nginx_auth_error.log error;
            
         }
         
@@ -9219,10 +9391,14 @@ http {
         location = /phpmyadmin {
             return 301 /phpmyadmin/;
         }
+        open_file_cache off;
+        if (-f /run/fail2ban/wnmp-nginx-auth/$remote_addr) { return 403; }
         location ^~ /phpmyadmin/ {
             include enable-php.conf;
             auth_basic "WebDAV Authentication";
             auth_basic_user_file /home/passwd/.default;
+            auth_delay 2s;
+            error_log /var/log/wnmp/nginx_auth_error.log error;
            
         }
         
