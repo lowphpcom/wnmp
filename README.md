@@ -61,6 +61,10 @@ Therefore, WNMP is recommended for use on KVM virtual machines, cloud servers, o
 
 PHP 8.6 installation and update now display `php8.6 (lowphp)`. New virtual hosts offer **1) PHP-FPM** (default) and **2) lowphp** after the domain and web-root prompts. PHP-FPM includes `enable-php.conf`; lowphp includes only `lowphp.conf`, creates a named upstream for the primary domain, and forwards requests through `/home/lowphp/runtime/socks/<primary-domain>.sock`. The selection applies to HTTP, successful HTTPS issuance and certificate-failure fallback.
 
+LowPHP routes `/sse` and `/sse/…` to `/home/lowphp/runtime/sse/<primary-domain>.sock` by default. Aliases share the primary socket. SSE disables response buffering, caching and gzip. Enable the site's event service in LowPHP, grant the Nginx worker access to its socket and send idle heartbeats more frequently than the 75-second read timeout. A missing SSE socket causes a 502 for stream requests.
+
+WNMP upgrades only known stock versions of `lowphp.conf`. It preserves custom files and symlinks, so check SSE routing separately for those configurations. New sites default to same-origin access without application-specific routes or a CORS allowlist.
+
 The `/low` and `/runtime` directory-denial rule now precedes runtime handlers. Nginx backups preserve `lowphp.conf`. If `/home/passwd/.default` already exists, Nginx installation/update and phpMyAdmin setup reuse it without prompting for or overwriting the password. A missing file still requires a new password when phpMyAdmin is installed. The default Nginx version is **1.31.11**.
 
 See the [lowphp deployment guide](docs/lowphp.md) for the generated configuration, socket permissions and upgrade steps. WNMP prepares PHP and Nginx integration; deploy and start the lowphp application separately.

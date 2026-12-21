@@ -2756,35 +2756,80 @@ vhost_del() {
 # Shared server-level lowphp rules; each vhost supplies its own named upstream.
 wnmp_ensure_lowphp_config() {
   local nginx_dir="${1:-/usr/local/nginx}"
-  [[ -f "$nginx_dir/lowphp.conf" ]] && return 0
-  mkdir -p "$nginx_dir" || return 1
-  cat <<'EOF' > "$nginx_dir/lowphp.conf"
-# WNMP lowphp: include inside a server after its security location rules.
-# CORS is supplied by the application; do not add a second header set here.
-proxy_http_version 1.1;
-proxy_set_header Connection "";
-proxy_set_header Host $host;
-proxy_set_header Authorization $http_authorization;
-proxy_set_header X-Real-IP $remote_addr;
-proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-proxy_set_header X-Forwarded-Proto $scheme;
-proxy_connect_timeout 5s;
-proxy_send_timeout 60s;
-proxy_read_timeout 60s;
+  local conf="$nginx_dir/lowphp.conf" checksum tmp mode=644
 
-location / {
-    try_files $uri $uri/ @lowphp;
+  [[ ! -L "$conf" ]] || return 0
+  if [[ -f "$conf" ]]; then
+    # Upgrade only older stock routing templates.
+    checksum=$(sha256sum < "$conf") || return 1
+    case "${checksum%% *}" in
+      53b02b0c5ef14015fd4ca114a4d39e6b68cc5dac3bf24386a38c936323bd200e|\
+      d0747544e3a33f262338c2d3bfc048de43bd689ccea19df4593104b1defe0d34|\
+      b647d73e63d45f42c17bc5bdcfc871c6afe6333ca222a38b127fbb7fa2a6380c|\
+      84cddbda3e24d5a556b24b89da4610d41774cff02724b56a87e031a7edbd5279|\
+      763870c086851359df3a71ee071cd25c1a7fad2c4cbde39c54a4aea987b7264e) ;;
+      *) return 0 ;;
+    esac
+    mode=$(stat -c %a "$conf") || return 1
+  fi
+
+  mkdir -p "$nginx_dir" || return 1
+  tmp=$(mktemp "$conf.XXXXXX") || return 1
+  if ! cat <<'EOF' > "$tmp" || ! chmod "$mode" "$tmp" || ! mv -T "$tmp" "$conf"; then
+# WNMP lowphp: include inside a server after its security and redirect rules.
+# Route streams before static extension matching, preserving method and query.
+# $server_name is the configured primary name, even for requests via an alias.
+error_page 418 = @lowphp_sse;
+if ($uri ~ ^/sse(?:/|$)) { return 418; }
+
+location @lowphp_sse {
+    proxy_pass http://unix:/home/lowphp/runtime/sse/$server_name.sock:;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header Authorization $http_authorization;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+    proxy_cache off;
+    gzip off;
+    proxy_connect_timeout 5s;
+    proxy_read_timeout 75s;
 }
 
-# PHP 路径直接返回 403，不执行、不转发给运行时，也不作为源码下载。
+# The default fallback applies when no explicit location handles a request.
+try_files $uri $uri/ @lowphp;
+
+# Keep the requested homepage alias and dispatch to the standard LowPHP controller.
+rewrite ^/home/mian/index$ /home/main/index last;
+
+location = / {
+    open_file_cache off;
+    try_files /index.html /home/mian/index$is_args$args;
+}
+
 location ~* \.php(?:/|$) {
     return 403;
 }
 
 location @lowphp {
     proxy_pass http://$lowphp_upstream;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header Authorization $http_authorization;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_connect_timeout 5s;
+    proxy_send_timeout 60s;
+    proxy_read_timeout 60s;
 }
 EOF
+    rm -f "$tmp"
+    return 1
+  fi
 }
 
 wnmp_choose_vhost_runtime() {
@@ -2816,6 +2861,7 @@ wnmp_vhost_configure_runtime() {
     printf '    keepalive 32;\n}\n'
     awk -v upstream="$upstream" '
       /^[[:space:]]*include[[:space:]]+enable-php\.conf;/ { next }
+      /^    index index\.html index\.php;$/ { print "    index index.html;"; next }
       /^[[:space:]]*server_name[[:space:]]/ {
         # 放在 server_name 前面，避免后续注入的跳转规则优先执行。
         print "    if ($uri ~* \"\\.php(?:/|$)\") {"
@@ -2826,6 +2872,13 @@ wnmp_vhost_configure_runtime() {
         next
       }
       /^    access_log[[:space:]]+off;[[:space:]]*$/ {
+        print "    # Same-origin by default. Configure CORS here for this site when needed."
+        print "    proxy_hide_header Access-Control-Allow-Origin;"
+        print "    proxy_hide_header Access-Control-Allow-Credentials;"
+        print "    proxy_hide_header Access-Control-Allow-Methods;"
+        print "    proxy_hide_header Access-Control-Allow-Headers;"
+        print "    proxy_hide_header Access-Control-Max-Age;"
+        print "    proxy_hide_header Access-Control-Expose-Headers;"
         print "    include lowphp.conf;"
       }
       { print }
@@ -2836,6 +2889,7 @@ wnmp_vhost_configure_runtime() {
   fi
   chmod --reference="$conf" "$tmp" && mv "$tmp" "$conf" || { rm -f "$tmp"; return 1; }
   echo "[vhost] lowphp socket： /home/lowphp/runtime/socks/${domain}.sock"
+  echo "[vhost] LowPHP SSE /sse -> /home/lowphp/runtime/sse/${domain}.sock"
 }
 
 
@@ -8953,10 +9007,6 @@ http {
         444     0;
     }
 
-    upstream lowphp {
-        server unix:/tmp/lowphp.sock;
-        keepalive 100000;
-    }
     
 
     server {
@@ -9100,10 +9150,6 @@ http {
         444     0;
     }
 
-    upstream lowphp {
-        server unix:/tmp/lowphp.sock;
-        keepalive 100000;
-    }
     
 
     server {

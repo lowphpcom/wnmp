@@ -57,6 +57,10 @@ WNMP 并不是“把 Nginx + PHP + MariaDB 打成容器”，而是为了在干�
 
 PHP 8.6 安装和更新现显示 `php8.6 (lowphp)`。新建虚拟主机在输入域名和站点目录后，新增 **1）PHP-FPM**（默认）、**2）lowphp** 菜单。PHP-FPM 加载 `enable-php.conf`；lowphp 只加载 `lowphp.conf`，自动生成主域名独立上游，转发到 `/home/lowphp/runtime/socks/<主域名>.sock`。HTTP、证书签发成功的 HTTPS，以及签发失败回退 HTTP 均遵循所选模式。
 
+LowPHP 默认将 `/sse` 和 `/sse/…` 转发到 `/home/lowphp/runtime/sse/<主域名>.sock`，别名共用主域名的套接字。SSE 关闭代理缓冲、缓存和 gzip，两次读取之间的超时为 75 秒。请在 LowPHP 运行端启用该站点的事件服务，确保 Nginx 用户能连接套接字，并在空闲时以小于 75 秒的间隔发送心跳。缺少 SSE 套接字时，流请求会返回 502。
+
+脚本只升级已知的原版 `lowphp.conf`，保留自定义文件和符号链接。已有自定义配置请核对 SSE 路由。新建站点默认同源，不预设业务路由或跨域白名单。
+
 `/low`、`/runtime` 的目录禁止访问规则放在运行模式处理规则之前。Nginx 备份保留 `lowphp.conf`。只要已有 `/home/passwd/.default`，Nginx 安装/更新及 phpMyAdmin 设置就直接复用，不再询问密码或覆盖文件；没有该文件且安装了 phpMyAdmin 时仍须设置密码。Nginx 默认版本为 **1.31.11**。
 
 生成配置、socket 权限及升级步骤见 [lowphp 部署说明](docs/lowphp.zh.md)。WNMP 负责准备 PHP 和 Nginx 接入；lowphp 应用需要另行部署并启动。
