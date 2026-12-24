@@ -20,8 +20,8 @@ flowchart TD
     R -->|Pub/Sub| G
     P -->|tasks| B["站点任务队列 Broker"]
     B --> T["PHP Task Worker"]
-    P -->|PDO| D[(MySQL / MariaDB)]
-    T -->|PDO| D
+    P -->|异步 MySQL| D[(MySQL / MariaDB)]
+    T -->|异步 MySQL| D
     P -->|RPC| C["Go Core"]
     T -->|RPC| C
 ```
@@ -35,11 +35,11 @@ flowchart TD
 
 ## 一项工作放在哪里执行
 
-PHP 8.6 NTS CLI 以多个常驻进程利用多核。每个 HTTP Worker 在单线程内用 `Io\Poll` 等待 I/O 就绪，用 Fiber 切换执行。同步 PDO、原生阻塞调用和持续计算都会占用当前进程。
+PHP 8.6 NTS CLI 以多个常驻进程利用多核。每个 HTTP Worker 在单线程内用 `Io\Poll` 等待 I/O 就绪，用 Fiber 切换执行。同步 SQLite、原生阻塞调用和持续计算都会占用当前进程。
 
 | 工作 | 执行方式 |
 | --- | --- |
-| 列表、详情、短事务 | 通过 `$this->M()` 使用同步 PDO 和原生预处理。普通连接在进程内复用，事务独占连接。 |
+| 列表、详情、短事务 | 通过 `$this->M()` 使用异步 MySQL 和原生预处理。连接池按进程复用，事务独占连接。 |
 | 同一请求要等多个外部接口 | 用 `go()` 分别调用 `\lowphp::curl_exec()` 等支持协作等待的接口，再用 `join()` 取结果。 |
 | 慢查询、报表、批处理 | 用 `\lowphp::tasks()` 提交给本站 Broker，由 Task Worker 执行。需要事务时在同一个处理函数内完成。 |
 | 上传转换、HTML 净化、Excel、PDF、二维码 | HTTP 和 Task Worker 都能通过站点专属 Unix Socket 调用 Go Core。 |

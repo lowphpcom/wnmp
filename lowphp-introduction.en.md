@@ -20,8 +20,8 @@ flowchart TD
     R -->|Pub/Sub| G
     P -->|tasks| B["Site task broker"]
     B --> T["PHP task worker"]
-    P -->|PDO| D[(MySQL / MariaDB)]
-    T -->|PDO| D
+    P -->|Async MySQL| D[(MySQL / MariaDB)]
+    T -->|Async MySQL| D
     P -->|RPC| C["Go Core"]
     T -->|RPC| C
 ```
@@ -35,11 +35,11 @@ All paths are relative to `runtime_dir`. Enable a site's event protocol under `h
 
 ## Where work runs
 
-LowPHP runs multiple persistent PHP 8.6 NTS CLI processes across CPU cores. Each HTTP worker uses `Io\Poll` to wait for I/O readiness and schedules Fibers on one thread. Synchronous PDO calls, blocking native functions, and sustained computation occupy that worker until they return.
+LowPHP runs multiple persistent PHP 8.6 NTS CLI processes across CPU cores. Each HTTP worker uses `Io\Poll` to wait for I/O readiness and schedules Fibers on one thread. Synchronous SQLite calls, blocking native functions, and sustained computation occupy that worker until they return.
 
 | Workload | Execution |
 | --- | --- |
-| Lists, detail views, short transactions | `$this->M()` uses synchronous PDO with native prepared statements. Workers reuse ordinary connections. Each transaction has exclusive use of its connection. |
+| Lists, detail views, short transactions | `$this->M()` uses nonblocking MySQL with server-side prepared statements. Each worker maintains its own connection pool. Each transaction has exclusive use of its connection. |
 | Several external calls in one request | Start each call with `go()` using a scheduler-aware API such as `\lowphp::curl_exec()`. Collect the results with `join()`. |
 | Slow queries, reports, batch jobs | Submit work to the site's broker with `\lowphp::tasks()`. A task worker runs the handler. Keep each transaction inside one handler. |
 | Upload conversion, HTML sanitization, Excel, PDF, QR codes | Both worker pools can call Go Core over a site-specific Unix socket. |
