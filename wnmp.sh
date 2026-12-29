@@ -6402,57 +6402,99 @@ wnmp_prepare_mariadb_archive() {
   wnmp_prepare_mroonga_archive "$version"
 }
 
-# Portable account statements are restored instead of copying system tables
-# from another MariaDB release. The complete original SQL dump is also kept.
-wnmp_export_mariadb_accounts() {
-  local backup="$1"
-  wnmp_mariadb_dump \
-    --system=users --skip-lock-tables > "$backup/accounts.raw.sql" || return 1
+# Account dumps can fail on mysql.user.is_role collations or an anonymous
+# hostname entry ignored by the server. Read under the existing backup lock.
+wnmp_export_mariadb_accounts_show() (
+  set -o pipefail
+  umask 077
+  local backup="$1" kind account host_hex extra users=0 principals=0
+  local admin="wnmp_import_${BASHPID}_${RANDOM}" raw="$1/accounts.raw.sql"
+  local -a opts=(--batch --raw --skip-column-names --binary-mode --skip-force
+    --skip-reconnect --skip-print-query-on-error --default-character-set=utf8mb4
+    --init-command="SET SESSION sql_mode=''")
+
+  # QUOTE() produces SQL literals. Reject control characters before using TSV.
+  wnmp_mariadb_client "${opts[@]}" > "$backup/accounts.list" <<'SQL' || return 1
+SELECT CASE
+         WHEN User REGEXP '[[:cntrl:]]' OR Host REGEXP '[[:cntrl:]]' THEN 'invalid'
+         WHEN JSON_VALUE(Priv,'$.is_role')=1 THEN 'role'
+         WHEN User='' AND Host<>'' AND (@@skip_name_resolve=1 OR LOWER(Host)=LOWER(@@hostname)) THEN 'anonymous'
+         ELSE 'user'
+       END,
+       IF(JSON_VALUE(Priv,'$.is_role')=1, QUOTE(User), CONCAT(QUOTE(User),'@',QUOTE(Host))),
+       HEX(Host)
+FROM mysql.global_priv ORDER BY Host, User;
+SQL
+  : > "$backup/users.show.sql" || return 1
+  : > "$backup/grants.show.sql" || return 1
+  printf "SET NAMES utf8mb4;\nSET SESSION sql_mode='NO_AUTO_CREATE_USER';\nCREATE ROLE %s;\n" "$admin" > "$raw" || return 1
+  while IFS=$'\t' read -r kind account host_hex extra; do
+    [[ -n "$account" && -z "$extra" ]] || return 1
+    case "$kind" in
+      role)
+        # A temporary admin avoids granting every restored role to root.
+        if [[ "$account" != "'PUBLIC'" ]]; then
+          printf 'CREATE ROLE %s WITH ADMIN %s;\n' "$account" "$admin" >> "$raw" || return 1
+        fi ;;
+      user|anonymous)
+        if [[ "$kind" == anonymous ]]; then
+          if ! wnmp_mariadb_client "${opts[@]}" -e "SHOW CREATE USER $account" \
+              > /dev/null 2> "$backup/anonymous.err"; then
+            grep -q '^ERROR 1133 ' "$backup/anonymous.err" || { cat "$backup/anonymous.err" >&2; return 1; }
+            [[ "$host_hex" =~ ^[0-9A-F]+$ ]] || return 1
+            wnmp_mariadb_client "${opts[@]}" \
+              -e "SELECT User,Host,Priv FROM mysql.global_priv WHERE User='' AND HEX(Host)='$host_hex'" \
+              >> "$backup/orphan-anonymous-accounts.tsv" || return 1
+            [[ -s "$backup/orphan-anonymous-accounts.tsv" ]] || return 1
+            echo "[backup][WARN] Anonymous account ${account} is unavailable (1133). Saved to ${backup}/orphan-anonymous-accounts.tsv and excluded from automatic restore. Source row retained." >&2
+            continue
+          fi
+        fi
+        printf 'SHOW CREATE USER %s;\n' "$account" >> "$backup/users.show.sql" || return 1
+        users=$((users + 1)) ;;
+      *) return 1 ;;
+    esac
+    printf "SHOW GRANTS FOR %s;\nSELECT 'WNMP_GRANTS_END';\n" "$account" >> "$backup/grants.show.sql" || return 1
+    principals=$((principals + 1))
+  done < "$backup/accounts.list" || return 1
+  (( users > 0 )) || return 1
+  printf 'GRANT %s TO CURRENT_USER();\nSET ROLE %s;\n' "$admin" "$admin" >> "$raw" || return 1
+
+  # Create every principal before replaying memberships and default roles.
+  wnmp_mariadb_client "${opts[@]}" < "$backup/users.show.sql" |
+    awk -v expected="$users" '!/^CREATE USER / || /\r/ {exit 1} {print $0 ";"} END {if (NR != expected) exit 1}' >> "$raw" || return 1
+  wnmp_mariadb_client "${opts[@]}" < "$backup/grants.show.sql" |
+    awk -v expected="$principals" '
+      /^WNMP_GRANTS_END$/ {if (!grants) exit 1; groups++; grants=0; next}
+      /\r/ || !/^(GRANT |SET DEFAULT ROLE )/ {exit 1}
+      /^GRANT / {grants++}
+      {print $0 ";"}
+      END {if (groups != expected) exit 1}
+    ' >> "$raw" || return 1
+  printf 'SET ROLE NONE;\nDROP ROLE %s;\n' "$admin" >> "$raw" || return 1
+)
+
+# Restore portable statements, never overwrite the new server's system tables.
+wnmp_export_mariadb_accounts() (
+  umask 077
+  local backup="$1" err="$1/accounts.dump.err"
+  if ! wnmp_mariadb_dump --system=users --skip-lock-tables --skip-force \
+      > "$backup/accounts.raw.sql" 2> "$err"; then
+    cat "$err" >&2
+    grep -Eq "is_role.*\(1267\)|SHOW CREATE USER ''@.*\(1133\)" "$err" || return 1
+    echo '[backup] Retrying the account export with SHOW CREATE USER and SHOW GRANTS.' >&2
+    wnmp_export_mariadb_accounts_show "$backup" || return 1
+  elif [[ -s "$err" ]]; then
+    cat "$err" >&2
+  fi
+  grep -q '^CREATE USER ' "$backup/accounts.raw.sql" || return 1
   sed 's/^CREATE USER /CREATE USER IF NOT EXISTS /' "$backup/accounts.raw.sql" \
     > "$backup/accounts.sql" || return 1
   # Keep bootstrap root privileges until portable grants have been restored.
   sed -n 's/^CREATE USER /ALTER USER /p' "$backup/accounts.raw.sql" \
     >> "$backup/accounts.sql" || return 1
   [[ -s "$backup/accounts.sql" ]]
-}
-
-# Old MariaDB releases can leave an anonymous global_priv row that is visible
-# to mariadb-dump but cannot be resolved by SHOW CREATE USER. Such a row is
-# unusable and aborts an otherwise valid account backup. Preserve its raw
-# metadata, remove only the broken anonymous account, and leave all other
-# accounts untouched.
-wnmp_cleanup_mariadb_orphan_anonymous_accounts() {
-  local backup="$1" hosts_text host escaped_host remaining raw_file="$1/orphan-anonymous-accounts.tsv"
-  local -a hosts=()
-  hosts_text="$(wnmp_mariadb_sql "SELECT Host FROM mysql.global_priv WHERE User='' AND Host=@@hostname AND @@skip_name_resolve=1 ORDER BY Host")" || return 1
-  mapfile -t hosts <<< "$hosts_text"
-  for host in "${hosts[@]}"; do
-    [[ -n "$host" ]] || continue
-    escaped_host="${host//\\/\\\\}"
-    escaped_host="${escaped_host//\'/\'\'}"
-    if wnmp_mariadb_client --skip-print-query-on-error \
-      -e "SHOW CREATE USER ''@'${escaped_host}'" >/dev/null 2>&1; then
-      continue
-    fi
-    wnmp_mariadb_sql "SELECT User, Host, Priv FROM mysql.global_priv WHERE User='' AND Host='${escaped_host}'" \
-      >> "$raw_file" || return 1
-    echo "[backup] Removing an unusable anonymous MariaDB account ''@'${host}'; raw metadata: ${raw_file}" >&2
-    wnmp_mariadb_client --skip-print-query-on-error \
-      -e "DROP USER IF EXISTS ''@'${escaped_host}'" >/dev/null 2>&1 || true
-    remaining="$(wnmp_mariadb_sql "SELECT COUNT(*) FROM mysql.global_priv WHERE User='' AND Host='${escaped_host}'")" || return 1
-    if [[ "$remaining" != 0 ]]; then
-      wnmp_mariadb_sql "DELETE FROM mysql.global_priv WHERE User='' AND Host='${escaped_host}'; FLUSH PRIVILEGES" >/dev/null || return 1
-    fi
-    remaining="$(wnmp_mariadb_sql "SELECT COUNT(*) FROM mysql.global_priv WHERE User='' AND Host='${escaped_host}'")" || return 1
-    if [[ "$remaining" != 0 ]]; then
-      echo "[backup][ERROR] Could not remove unusable anonymous account ''@'${host}'." >&2
-      return 1
-    fi
-  done
-  if [[ -s "$raw_file" ]]; then
-    chmod 600 "$raw_file" || return 1
-  fi
-}
+)
 
 wnmp_dump_mroonga_tables() (
   local tables schema table
@@ -6713,7 +6755,6 @@ wnmp_update_mariadb() (
   tar -czf "$backup/config.tar.gz" -C / "${config_paths[@]}" || return 1
   cp -a /usr/local/mariadb "$backup/program" || return 1
   if [[ -d /usr/local/mroonga ]]; then cp -a /usr/local/mroonga "$backup/mroonga" || return 1; fi
-  wnmp_cleanup_mariadb_orphan_anonymous_accounts "$backup" || return 1
 
   # A persistent global read lock covers both nontransactional Mroonga tables
   # and account metadata until all dumps finish and the old server is stopped.
@@ -6734,7 +6775,11 @@ wnmp_update_mariadb() (
     return 1
   fi
   gzip -t "$backup/all-databases.sql.gz" || return 1
-  wnmp_export_mariadb_accounts "$backup" || return 1
+  echo '[backup] Full SQL dump passed gzip verification. Exporting accounts, roles and grants separately.'
+  if ! wnmp_export_mariadb_accounts "$backup"; then
+    echo '[backup][ERROR] Account, role or grant export failed. Update cancelled before stopping MariaDB.' >&2
+    return 1
+  fi
   wnmp_mariadb_sql "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME NOT IN ('mysql','information_schema','performance_schema','sys') ORDER BY SCHEMA_NAME" > "$backup/databases.txt" || return 1
   mapfile -t databases < "$backup/databases.txt" || return 1
   if (( ${#databases[@]} )); then
@@ -6776,7 +6821,7 @@ UNIT
   if [[ -s "$backup/databases.sql.gz" ]]; then
     gzip -dc "$backup/databases.sql.gz" | wnmp_mariadb_client || return 1
   fi
-  wnmp_mariadb_client --skip-print-query-on-error < "$backup/accounts.sql" || return 1
+  wnmp_mariadb_client --skip-force --skip-print-query-on-error < "$backup/accounts.sql" || return 1
   wnmp_verify_mariadb_install "$mariadb_version" || return 1
   /usr/local/mariadb/bin/mariadb-check --user=root --protocol=SOCKET \
     --socket="$WNMP_MARIADB_SOCKET" --all-databases --check-upgrade || return 1
