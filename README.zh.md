@@ -53,7 +53,7 @@ WNMP 并不是“把 Nginx + PHP + MariaDB 打成容器”，而是为了在干�
 <pre style="color:#DC2626;">chown -R www:www /home/wwwroot/站点目录</pre>
 <p style="color:#DC2626;">执行前请确认路径无误。必须完成权限组切换，网站才能正常运行。</p>
 
-## lowphp 部署支持 — WNMP v1.80
+## lowphp 部署支持 — WNMP v1.81
 
 PHP 8.6 安装和更新现显示 `php8.6 (lowphp)`。新建虚拟主机在输入域名和站点目录后，新增 **1）PHP-FPM**（默认）、**2）lowphp** 菜单。PHP-FPM 加载 `enable-php.conf`；lowphp 只加载 `lowphp.conf`，自动生成主域名独立上游，转发到 `/home/lowphp/runtime/socks/<主域名>.sock`。HTTP、证书签发成功的 HTTPS，以及签发失败回退 HTTP 均遵循所选模式。
 
@@ -85,6 +85,8 @@ fail2ban-client set wnmp-nginx-auth unbanip 192.0.2.10
 ```
 
 ## 更新记录
+
+v1.81 2026-12-29 MariaDB 安全更新。全新安装和 `wnmp update mariadb` 的默认版本改为 10.11.20、11.4.14、11.8.10 和 12.3.4，修复 [DSA-6735-1](https://security-tracker.debian.org/tracker/DSA-6735-1) 列出的 13 个漏洞。已有服务器请先运行 `wnmp update` 更新脚本，确认备份可用后，在维护窗口运行 `wnmp update mariadb`，选择当前系列并按回车接受默认版本。升级期间数据库会暂停服务。 [MariaDB 官方安全修复清单](https://mariadb.com/docs/server/security/cve/community-server)
 
 v1.80 2026-12-21 Fail2ban 在 SSH 防护的基础上新增 WebDAV 和 phpMyAdmin 防护。同一 IP 在 10 分钟内输错用户名或密码共 5 次，首次封禁 1 小时，重复违规最长封禁 7 天。LowPHP 的 `/sse` 事件流改用站点独立套接字，新建 LowPHP 站点默认仅允许同源访问。已有服务器请先执行 `wnmp update`，再执行 `wnmp fail2ban`，最后用 `wnmp status` 查看两项防护状态。
 
@@ -297,7 +299,7 @@ bash wnmp.sh
 | SSL续签 | `wnmp sshcheck` / `wnmp sshtest` |
 ---
 
-MariaDB 全新安装和菜单 11 的组件更新统一提供 10.11、11.4、11.8、12.3，默认完整版本分别为 10.11.19、11.4.13、11.8.9、12.3.3。先选择系列，再输入完整版本号或回车使用默认值。超出当前 Mroonga 兼容系列时会提示并退出；12.3 要求 Mroonga 16.12 或更新版本，脚本会检查源码包缓存。
+MariaDB 全新安装和菜单 11 的组件更新统一提供 10.11、11.4、11.8、12.3，默认完整版本分别为 10.11.20、11.4.14、11.8.10、12.3.4。先选择系列，再输入完整版本号或回车使用默认值。超出当前 Mroonga 兼容系列时会提示并退出；12.3 要求 Mroonga 16.12 或更新版本，脚本会检查源码包缓存。
 
 全新安装要求设置 root 密码。更新使用现有本地管理凭据，不再要求输入密码；凭据不可用或备份失败时中止。更新前保存全库 SQL、程序、配置和停库后的数据目录，备份位于 `/home/wnmp-backups/mariadb/`。目标版本重新初始化系统表，再自动导入业务数据库、存储过程、事件、账户、角色和权限；恢复期间暂停数据库访问，失败时尝试恢复旧版本。跨版本降级遇到目标版本不支持的 SQL 或配置时会触发恢复，不直接复用新版数据文件。
 

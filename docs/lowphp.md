@@ -1,6 +1,6 @@
-# lowphp deployment with WNMP v1.80
+# lowphp deployment with WNMP v1.81
 
-[中文说明](lowphp.zh.md) · Updated 2026-12-21
+[中文说明](lowphp.zh.md) · Updated 2026-12-29
 
 WNMP provides PHP 8.6 and Nginx integration for lowphp applications. Nginx handles HTTPS, static files and request forwarding; the lowphp application runs as a resident service on a Unix socket. Deploy and start the application using its own launcher.
 
@@ -16,7 +16,9 @@ For a complete stack installation, run:
 wnmp install
 ```
 
-Choose `php8.6 (lowphp)` and install Nginx. WNMP v1.80 defaults to PHP 8.6.1 and Nginx 1.31.11. Other components can be selected according to the application requirements.
+Choose `php8.6 (lowphp)` and install Nginx. WNMP v1.81 defaults to PHP 8.6.1 and Nginx 1.31.11. Other components can be selected according to the application requirements.
+
+MariaDB security update. New installations and `wnmp update mariadb` now default to 10.11.20, 11.4.14, 11.8.10 and 12.3.4. These releases fix all 13 vulnerabilities in [DSA-6735-1](https://security-tracker.debian.org/tracker/DSA-6735-1). On existing servers, run `wnmp update` to refresh the script. Verify your backup, then run `wnmp update mariadb` during a maintenance window. Select your current series and press Enter to accept the default version. The database will be offline during part of the upgrade. [MariaDB security fixes](https://mariadb.com/docs/server/security/cve/community-server)
 
 Components can also be installed separately:
 

@@ -3,7 +3,8 @@
 # Copyright (C) 2026 wnmp.org
 # Website: https://wnmp.org
 # License: GNU General Public License v3.0 (GPLv3)
-# Version: 1.80
+# Version: 1.81
+# v1.81 2026-12-29 MariaDB 安全更新。全新安装和 wnmp update mariadb 的默认版本改为 10.11.20、11.4.14、11.8.10 和 12.3.4，修复 DSA-6735-1 列出的 13 个漏洞。已有服务器请先运行 wnmp update 更新脚本，确认备份可用后，在维护窗口运行 wnmp update mariadb，选择当前系列并按回车接受默认版本。升级期间数据库会暂停服务。 https://mariadb.com/docs/server/security/cve/community-server
 # v1.80 2026-12-21 Fail2ban 在 SSH 防护的基础上新增 WebDAV 和 phpMyAdmin 防护。同一 IP 在 10 分钟内输错用户名或密码共 5 次，首次封禁 1 小时，重复违规最长封禁 7 天。LowPHP 的 /sse 事件流改用站点独立套接字，新建 LowPHP 站点默认仅允许同源访问。已有服务器请先执行 wnmp update，再执行 wnmp fail2ban，最后用 wnmp status 查看两项防护状态。
 # v1.79 2026-12-19 acme.sh 证书签发与续签更新。域名、反向代理、IP 短期证书和旧站点补签统一使用 ec-384。新建站点签发失败时跳过安装，继续提供 HTTP 服务。已有用户请运行 wnmp update。已启用自动续签的服务器还需运行 wnmp ssl rewrite，刷新每日续签脚本。 https://letsencrypt.org/2026/12/03/crypto-algorithms/
 # v1.78 2026-12-17 PHP 安全更新。全新安装、单独安装 PHP 和 wnmp update php 的默认版本已更新为 PHP 8.2.37、8.3.38、8.4.29、8.5.14 和 8.6.1。已有用户请先运行 wnmp update 更新脚本，再运行 wnmp update php，按回车升级到当前 PHP 分支的安全版本。完成后用 php -v 核验。 https://www.php.net/archive/2026.php#2026-12-17-1
@@ -104,7 +105,7 @@ green  " [init] WNMP one-click installer started"
 green  " [init] https://wnmp.org"
 green  " [init] Logs saved to: ${LOGFILE}"
 green  " [init] Start time: $(date '+%F %T')"
-  green  " [init] Version: 1.80"
+  green  " [init] Version: 1.81"
 green  "============================================================"
 echo
 sleep 1
@@ -6090,10 +6091,10 @@ EOF
 # Keep the install and update menus on the same supported MariaDB series.
 wnmp_mariadb_default_version() {
   case "$1" in
-    10.11) printf '%s\n' '10.11.19' ;;
-    11.4) printf '%s\n' '11.4.13' ;;
-    11.8) printf '%s\n' '11.8.9' ;;
-    12.3) printf '%s\n' '12.3.3' ;;
+    10.11) printf '%s\n' '10.11.20' ;;
+    11.4) printf '%s\n' '11.4.14' ;;
+    11.8) printf '%s\n' '11.8.10' ;;
+    12.3) printf '%s\n' '12.3.4' ;;
     *) return 1 ;;
   esac
 }
@@ -6101,7 +6102,7 @@ wnmp_mariadb_default_version() {
 wnmp_validate_mariadb_version() {
   local version="$1" series
   if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    echo "[mariadb][ERROR] 请输入完整版本号，例如 10.11.19。" >&2
+    echo "[mariadb][ERROR] 请输入完整版本号，例如 10.11.20。" >&2
     return 1
   fi
   series="${version%.*}"
@@ -6114,10 +6115,12 @@ wnmp_validate_mariadb_version() {
 wnmp_choose_mariadb_version() {
   local mode="${1:-install}" choice series default_version
   echo '请选择 MariaDB 大版本：'
-  echo '  1) MariaDB 10.11 (10.11.19)'
-  echo '  2) MariaDB 11.4  (11.4.13)'
-  echo '  3) MariaDB 11.8  (11.8.9)'
-  echo '  4) MariaDB 12.3  (12.3.3)'
+  local index=1
+  for series in 10.11 11.4 11.8 12.3; do
+    default_version="$(wnmp_mariadb_default_version "$series")" || return 1
+    printf '  %d) MariaDB %-5s (%s)\n' "$index" "$series" "$default_version"
+    index=$((index + 1))
+  done
   echo '  0) 不安装 / 返回'
   read -rp '请选择 [0-4]，也可输入大版本号： ' choice || return 1
   case "$choice" in

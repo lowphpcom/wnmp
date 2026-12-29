@@ -57,7 +57,7 @@ Therefore, WNMP is recommended for use on KVM virtual machines, cloud servers, o
 <pre style="color:#DC2626;">chown -R www:www /home/wwwroot/your-site</pre>
 <p style="color:#DC2626;">Confirm that the path is correct before running the command. The ownership change must be applied for the site to run normally.</p>
 
-## lowphp Deployment — WNMP v1.80
+## lowphp Deployment — WNMP v1.81
 
 PHP 8.6 installation and update now display `php8.6 (lowphp)`. New virtual hosts offer **1) PHP-FPM** (default) and **2) lowphp** after the domain and web-root prompts. PHP-FPM includes `enable-php.conf`; lowphp includes only `lowphp.conf`, creates a named upstream for the primary domain, and forwards requests through `/home/lowphp/runtime/socks/<primary-domain>.sock`. The selection applies to HTTP, successful HTTPS issuance and certificate-failure fallback.
 
@@ -89,6 +89,8 @@ fail2ban-client set wnmp-nginx-auth unbanip 192.0.2.10
 ```
 
 ## Update Log
+
+v1.81 2026-12-29 MariaDB security update. New installations and `wnmp update mariadb` now default to 10.11.20, 11.4.14, 11.8.10 and 12.3.4. These releases fix all 13 vulnerabilities in [DSA-6735-1](https://security-tracker.debian.org/tracker/DSA-6735-1). On existing servers, run `wnmp update` to refresh the script. Verify your backup, then run `wnmp update mariadb` during a maintenance window. Select your current series and press Enter to accept the default version. The database will be offline during part of the upgrade. [MariaDB security fixes](https://mariadb.com/docs/server/security/cve/community-server)
 
 v1.80 2026-12-21 Fail2ban now protects WebDAV and phpMyAdmin alongside SSH. Five failed Basic Auth attempts from one IP in 10 minutes trigger a one-hour ban. Repeat bans can last up to seven days. LowPHP now routes `/sse` streams through a per-site socket. New LowPHP sites default to same-origin access. On existing servers, run `wnmp update`, then `wnmp fail2ban`. Check both jails with `wnmp status`.
 
@@ -304,7 +306,7 @@ Please execute commands using the root account on a completely clean system.
 | SSL Renewal | `wnmp sshcheck` / `wnmp sshtest`  |
 ---
 
-Fresh MariaDB installations and component updates in menu 11 offer the same series: 10.11, 11.4, 11.8 and 12.3. Their default complete versions are 10.11.19, 11.4.13, 11.8.9 and 12.3.3. Select a series, then enter a complete version or accept its default. A series outside the current Mroonga compatibility range is rejected. MariaDB 12.3 requires Mroonga 16.12 or later; cached source archives are checked.
+Fresh MariaDB installations and component updates in menu 11 offer the same series: 10.11, 11.4, 11.8 and 12.3. Their default complete versions are 10.11.20, 11.4.14, 11.8.10 and 12.3.4. Select a series, then enter a complete version or accept its default. A series outside the current Mroonga compatibility range is rejected. MariaDB 12.3 requires Mroonga 16.12 or later; cached source archives are checked.
 
 Fresh installations require a root password. Updates use existing local administrative credentials without another password prompt, and stop if authentication or backup fails. Full SQL, program, configuration and stopped-server data backups are retained in `/home/wnmp-backups/mariadb/`. The target version initializes its own system tables, then restores application databases, routines, events, accounts, roles and grants automatically. Database access is paused during restoration. Failed updates attempt to restore the previous version, including when a downgrade encounters unsupported SQL or configuration. Newer database files are not opened directly by an older server.
 

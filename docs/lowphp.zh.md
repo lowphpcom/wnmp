@@ -1,6 +1,6 @@
-# WNMP v1.80 lowphp 部署说明
+# WNMP v1.81 lowphp 部署说明
 
-[English](lowphp.md) · 更新于 2026-12-21
+[English](lowphp.md) · 更新于 2026-12-29
 
 WNMP 为 lowphp 应用提供 PHP 8.6 和 Nginx 接入环境。Nginx 负责 HTTPS、静态文件和请求转发，lowphp 应用通过 Unix socket 提供常驻服务。应用使用自身的启动器部署并启动。
 
@@ -16,7 +16,9 @@ WNMP 为 lowphp 应用提供 PHP 8.6 和 Nginx 接入环境。Nginx 负责 HTTPS
 wnmp install
 ```
 
-选择 `php8.6 (lowphp)`，并安装 Nginx。WNMP v1.80 默认提供 PHP 8.6.1 和 Nginx 1.31.11，其他组件按应用需求选择。
+选择 `php8.6 (lowphp)`，并安装 Nginx。WNMP v1.81 默认提供 PHP 8.6.1 和 Nginx 1.31.11，其他组件按应用需求选择。
+
+MariaDB 安全更新。全新安装和 `wnmp update mariadb` 的默认版本改为 10.11.20、11.4.14、11.8.10 和 12.3.4，修复 [DSA-6735-1](https://security-tracker.debian.org/tracker/DSA-6735-1) 列出的 13 个漏洞。已有服务器请先运行 `wnmp update` 更新脚本，确认备份可用后，在维护窗口运行 `wnmp update mariadb`，选择当前系列并按回车接受默认版本。升级期间数据库会暂停服务。 [MariaDB 官方安全修复清单](https://mariadb.com/docs/server/security/cve/community-server)
 
 也可以分别安装组件：
 

@@ -3,7 +3,8 @@
 # Copyright (C) 2026 wnmp.org
 # Website: https://wnmp.org
 # License: GNU General Public License v3.0 (GPLv3)
-# Version: 1.80
+# Version: 1.81
+# v1.81 2026-12-29 MariaDB security update. New installations and wnmp update mariadb now default to 10.11.20, 11.4.14, 11.8.10 and 12.3.4. These releases fix all 13 vulnerabilities in DSA-6735-1. On existing servers, run wnmp update to refresh the script. Verify your backup, then run wnmp update mariadb during a maintenance window. Select your current series and press Enter to accept the default version. The database will be offline during part of the upgrade. https://mariadb.com/docs/server/security/cve/community-server
 # v1.80 2026-12-21 Fail2ban now protects WebDAV and phpMyAdmin alongside SSH. Five failed Basic Auth attempts from one IP in 10 minutes trigger a one-hour ban. Repeat bans can last up to seven days. LowPHP now routes /sse streams through a per-site socket. New LowPHP sites default to same-origin access. On existing servers, run wnmp update, then wnmp fail2ban. Check both jails with wnmp status.
 # v1.79 2026-12-19 acme.sh certificate issuance and renewal. WNMP now requests ec-384 keys for domains, reverse proxies, short-lived IP certificates and sites missing an acme.sh record. If issuance fails, new sites skip certificate installation and keep serving HTTP. Run wnmp update to upgrade. If automatic renewal is enabled, run wnmp ssl rewrite afterwards to refresh the daily renewal script. https://letsencrypt.org/2026/12/03/crypto-algorithms/
 # v1.78 2026-12-17 PHP security update. Full installations, standalone PHP installations and wnmp update php now default to PHP 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1. To upgrade an existing installation, run wnmp update and then wnmp update php. Press Enter to stay on your current PHP series. Verify the result with php -v. https://www.php.net/archive/2026.php#2026-12-17-1
@@ -104,7 +105,7 @@ green  " [init] WNMP one-click installer started"
 green  " [init] https://wnmp.org"
 green  " [init] Logs saved to: ${LOGFILE}"
 green  " [init] Start time: $(date '+%F %T')"
-  green  " [init] Version: 1.80"
+  green  " [init] Version: 1.81"
 green  "============================================================"
 echo
 sleep 1
@@ -6243,10 +6244,10 @@ EOF
 # Keep the install and update menus on the same supported MariaDB series.
 wnmp_mariadb_default_version() {
   case "$1" in
-    10.11) printf '%s\n' '10.11.19' ;;
-    11.4) printf '%s\n' '11.4.13' ;;
-    11.8) printf '%s\n' '11.8.9' ;;
-    12.3) printf '%s\n' '12.3.3' ;;
+    10.11) printf '%s\n' '10.11.20' ;;
+    11.4) printf '%s\n' '11.4.14' ;;
+    11.8) printf '%s\n' '11.8.10' ;;
+    12.3) printf '%s\n' '12.3.4' ;;
     *) return 1 ;;
   esac
 }
@@ -6254,7 +6255,7 @@ wnmp_mariadb_default_version() {
 wnmp_validate_mariadb_version() {
   local version="$1" series
   if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    echo "[mariadb][ERROR] Enter a complete version, for example 10.11.19." >&2
+    echo "[mariadb][ERROR] Enter a complete version, for example 10.11.20." >&2
     return 1
   fi
   series="${version%.*}"
@@ -6267,10 +6268,12 @@ wnmp_validate_mariadb_version() {
 wnmp_choose_mariadb_version() {
   local mode="${1:-install}" choice series default_version
   echo 'Select a MariaDB series:'
-  echo '  1) MariaDB 10.11 (10.11.19)'
-  echo '  2) MariaDB 11.4  (11.4.13)'
-  echo '  3) MariaDB 11.8  (11.8.9)'
-  echo '  4) MariaDB 12.3  (12.3.3)'
+  local index=1
+  for series in 10.11 11.4 11.8 12.3; do
+    default_version="$(wnmp_mariadb_default_version "$series")" || return 1
+    printf '  %d) MariaDB %-5s (%s)\n' "$index" "$series" "$default_version"
+    index=$((index + 1))
+  done
   echo '  0) Skip / return'
   read -rp 'Choose [0-4], or enter a series: ' choice || return 1
   case "$choice" in
