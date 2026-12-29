@@ -6254,7 +6254,7 @@ wnmp_prepare_mariadb_archive() {
 wnmp_export_mariadb_accounts_show() (
   set -o pipefail
   umask 077
-  local backup="$1" kind account host_hex extra users=0 principals=0
+  local backup="$1" kind account host_hex extra users=0 principals=0 public_group=0
   local admin="wnmp_import_${BASHPID}_${RANDOM}" raw="$1/accounts.raw.sql"
   local -a opts=(--batch --raw --skip-column-names --binary-mode --skip-force
     --skip-reconnect --skip-print-query-on-error --default-character-set=utf8mb4
@@ -6280,7 +6280,10 @@ SQL
     case "$kind" in
       role)
         # A temporary admin avoids granting every restored role to root.
-        if [[ "$account" != "'PUBLIC'" ]]; then
+        if [[ "$account" == "'PUBLIC'" ]]; then
+          # PUBLIC can still exist after its last grant has been revoked.
+          public_group=$((principals + 1))
+        else
           printf 'CREATE ROLE %s WITH ADMIN %s;\n' "$account" "$admin" >> "$raw" || return 1
         fi ;;
       user|anonymous)
@@ -6309,15 +6312,29 @@ SQL
 
   # Create every principal before replaying memberships and default roles.
   wnmp_mariadb_client "${opts[@]}" < "$backup/users.show.sql" |
-    awk -v expected="$users" '!/^CREATE USER / || /\r/ {exit 1} {print $0 ";"} END {if (NR != expected) exit 1}' >> "$raw" || return 1
+    awk -v expected="$users" '!/^CREATE USER / || /\r/ {exit 1} {print $0 ";"} END {if (NR != expected) exit 1}' >> "$raw" || {
+      echo '[backup][ERROR] SHOW CREATE USER 执行失败，或返回的账户定义与清单不符。' >&2
+      return 1
+    }
   wnmp_mariadb_client "${opts[@]}" < "$backup/grants.show.sql" |
-    awk -v expected="$principals" '
-      /^WNMP_GRANTS_END$/ {if (!grants) exit 1; groups++; grants=0; next}
+    awk -v expected="$principals" -v public_group="$public_group" '
+      /^WNMP_GRANTS_END$/ {
+        groups++
+        if (!grants && groups != public_group) {
+          printf "[backup][ERROR] 第 %d 组 SHOW GRANTS 未返回授权记录。\n", groups > "/dev/stderr"
+          exit 1
+        }
+        grants=0
+        next
+      }
       /\r/ || !/^(GRANT |SET DEFAULT ROLE )/ {exit 1}
       /^GRANT / {grants++}
       {print $0 ";"}
       END {if (groups != expected) exit 1}
-    ' >> "$raw" || return 1
+    ' >> "$raw" || {
+      echo '[backup][ERROR] SHOW GRANTS 执行失败或返回结果不完整。' >&2
+      return 1
+    }
   printf 'SET ROLE NONE;\nDROP ROLE %s;\n' "$admin" >> "$raw" || return 1
 )
 
@@ -6327,9 +6344,16 @@ wnmp_export_mariadb_accounts() (
   local backup="$1" err="$1/accounts.dump.err"
   if ! wnmp_mariadb_dump --system=users --skip-lock-tables --skip-force \
       > "$backup/accounts.raw.sql" 2> "$err"; then
-    cat "$err" >&2
-    grep -Eq "is_role.*\(1267\)|SHOW CREATE USER ''@.*\(1133\)" "$err" || return 1
-    echo '[backup] 改用 SHOW CREATE USER 和 SHOW GRANTS 导出账户、角色和权限。' >&2
+    local reason
+    if grep -Eq 'is_role.*\(1267\)' "$err"; then
+      reason=1267
+    elif grep -Eq "SHOW CREATE USER ''@.*\(1133\)" "$err"; then
+      reason=1133
+    else
+      cat "$err" >&2
+      return 1
+    fi
+    echo "[backup] 原生账户导出遇到错误 $reason，改用 SHOW CREATE USER 和 SHOW GRANTS。" >&2
     wnmp_export_mariadb_accounts_show "$backup" || return 1
   elif [[ -s "$err" ]]; then
     cat "$err" >&2
@@ -6517,11 +6541,11 @@ wnmp_update_mroonga() (
 
 wnmp_update_mariadb() (
   set -o pipefail
-  local mariadb_version="${1:-}" old_version backup='' stage='' switched=0 committed=0 stopped=0
-  local lock_pid='' lock_in='' lock_out='' ready='' datadir basedir actual
+  local mariadb_version="${1:-}" old_version backup='' probe='' stage='' switched=0 committed=0 stopped=0
+  local lock_pid='' lock_in='' lock_out='' datadir basedir actual
   local WNMP_MARIADB_SOCKET='' WNMP_MARIADB_PRESERVE_CONFIG=1 WNMP_MARIADB_RESTORE_ACCOUNTS=1
   local update_lock_fd
-  local -a databases=() config_paths=()
+  local -a config_paths=()
 
   exec {update_lock_fd}>/run/lock/wnmp-mariadb-update.lock || return 1
   if ! flock -n "$update_lock_fd"; then
@@ -6553,18 +6577,66 @@ wnmp_update_mariadb() (
     echo '[update][ERROR] 缺少 WNMP 配置或 Groonga 依赖，原数据库未改动。'
     return 1
   fi
-  wnmp_prepare_mariadb_archive "$mariadb_version" || return 1
-  wnmp_install_build_deps || return 1
-  stage="$(mktemp -d "$WNMPDIR/.mariadb-stage.XXXXXX")" || return 1
 
   _wnmp_mariadb_unlock() {
     if [[ -n "$lock_in" ]]; then exec {lock_in}>&-; lock_in=''; fi
     if [[ -n "$lock_out" ]]; then exec {lock_out}<&-; lock_out=''; fi
     if [[ -n "$lock_pid" ]]; then kill "$lock_pid" 2>/dev/null || true; wait "$lock_pid" 2>/dev/null || true; lock_pid=''; fi
   }
+  # Read the entire gzip stream to check its CRC and reject empty SQL.
+  _wnmp_mariadb_verify_dump() {
+    local bytes
+    if ! bytes="$(gzip -dc "$1" | wc -c)" || [[ ! "$bytes" =~ ^[1-9][0-9]*$ ]]; then
+      echo "[backup][ERROR] SQL 备份为空或压缩校验失败，文件为 $1" >&2
+      return 1
+    fi
+  }
+  # Keep the connection open across all dumps, including nontransactional
+  # Mroonga tables. The caller releases it before building or after shutdown.
+  _wnmp_mariadb_snapshot() {
+    local dest="$1" ready actual
+    local -a databases=()
+    coproc WNMP_MARIADB_LOCK { exec /usr/local/mariadb/bin/mariadb --user=root --protocol=SOCKET --connect-timeout=5 --batch --skip-column-names --unbuffered --skip-reconnect; }
+    lock_pid="${WNMP_MARIADB_LOCK_PID:-}"
+    [[ -n "$lock_pid" ]] || return 1
+    exec {lock_in}>&"${WNMP_MARIADB_LOCK[1]}" || return 1
+    exec {lock_out}<&"${WNMP_MARIADB_LOCK[0]}" || return 1
+    printf "FLUSH TABLES WITH READ LOCK;\nSELECT CONCAT('WNMP_BACKUP_LOCKED:', CONNECTION_ID());\n" >&"$lock_in" || return 1
+    if ! read -r -t 60 ready <&"$lock_out" || [[ "$ready" != WNMP_BACKUP_LOCKED:* ]]; then
+      echo '[backup][ERROR] 无法锁定数据库，已取消更新。'
+      return 1
+    fi
+    echo "[backup] 开始全库备份（含账户、权限、存储过程和事件）： ${dest}/all-databases.sql.gz"
+    if ! wnmp_mariadb_dump \
+      --skip-force --all-databases --routines --events --triggers --hex-blob --skip-lock-tables \
+      --default-character-set=utf8mb4 | gzip -c > "$dest/all-databases.sql.gz"; then
+      echo '[backup][ERROR] 全库备份失败，已取消更新。'
+      return 1
+    fi
+    _wnmp_mariadb_verify_dump "$dest/all-databases.sql.gz" || return 1
+    echo '[backup] 全库 SQL 已通过压缩校验，正在单独导出账户、角色和权限。'
+    if ! wnmp_export_mariadb_accounts "$dest"; then
+      echo '[backup][ERROR] 账户、角色或权限导出失败，已在停库前取消更新。' >&2
+      return 1
+    fi
+    wnmp_mariadb_sql "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME NOT IN ('mysql','information_schema','performance_schema','sys') ORDER BY SCHEMA_NAME" > "$dest/databases.txt" || return 1
+    mapfile -t databases < "$dest/databases.txt" || return 1
+    if (( ${#databases[@]} )); then
+      wnmp_mariadb_dump \
+        --skip-force --databases "${databases[@]}" --routines --events --triggers --hex-blob \
+        --skip-lock-tables --default-character-set=utf8mb4 | gzip -c > "$dest/databases.sql.gz" || return 1
+      _wnmp_mariadb_verify_dump "$dest/databases.sql.gz" || return 1
+    fi
+    printf "SELECT CONCAT('WNMP_BACKUP_LOCKED:', CONNECTION_ID());\n" >&"$lock_in" || return 1
+    if ! read -r -t 10 actual <&"$lock_out" || [[ "$actual" != "$ready" ]]; then
+      echo '[backup][ERROR] 备份锁连接已丢失，已取消更新。'
+      return 1
+    fi
+  }
   _wnmp_mariadb_cleanup() {
     local status="$1"
     _wnmp_mariadb_unlock
+    [[ -z "$probe" ]] || rm -rf -- "$probe"
     if [[ "$switched" == 1 && "$committed" != 1 ]]; then
       echo "[update][ERROR] 更新未完成，正在恢复旧版本，备份位于： ${backup}"
       if systemctl stop mariadb; then
@@ -6590,9 +6662,25 @@ wnmp_update_mariadb() (
   trap '_wnmp_mariadb_cleanup $?' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  wnmp_build_mariadb "$mariadb_version" "$stage" || return 1
 
   mkdir -p /home/wnmp-backups/mariadb || return 1
+  # Exercise the same lock and export path before any download or build.
+  probe="$(mktemp -d /home/wnmp-backups/mariadb/.preflight.XXXXXX)" || return 1
+  echo '[backup] 第一次为试备份，仅校验全库、账户权限和业务库导出。'
+  if ! _wnmp_mariadb_snapshot "$probe"; then
+    echo '[backup][ERROR] 试备份失败，已在下载、编译和停库前取消更新。' >&2
+    return 1
+  fi
+  _wnmp_mariadb_unlock
+  rm -rf -- "$probe" || return 1
+  probe=''
+  echo '[backup] 试备份校验通过，已释放读锁并清理临时文件。'
+
+  wnmp_prepare_mariadb_archive "$mariadb_version" || return 1
+  wnmp_install_build_deps || return 1
+  stage="$(mktemp -d "$WNMPDIR/.mariadb-stage.XXXXXX")" || return 1
+  wnmp_build_mariadb "$mariadb_version" "$stage" || return 1
+
   backup="$(mktemp -d "/home/wnmp-backups/mariadb/$(date +%Y%m%d_%H%M%S).XXXXXX")" || return 1
   chmod 700 "$backup" || return 1
   printf 'old_version=%s\ntarget_version=%s\n' "$old_version" "$mariadb_version" > "$backup/versions.txt" || return 1
@@ -6603,41 +6691,10 @@ wnmp_update_mariadb() (
   cp -a /usr/local/mariadb "$backup/program" || return 1
   if [[ -d /usr/local/mroonga ]]; then cp -a /usr/local/mroonga "$backup/mroonga" || return 1; fi
 
-  # A persistent global read lock covers both nontransactional Mroonga tables
-  # and account metadata until all dumps finish and the old server is stopped.
-  coproc WNMP_MARIADB_LOCK { exec /usr/local/mariadb/bin/mariadb --user=root --protocol=SOCKET --connect-timeout=5 --batch --skip-column-names --unbuffered --skip-reconnect; }
-  lock_pid="$WNMP_MARIADB_LOCK_PID"
-  exec {lock_in}>&"${WNMP_MARIADB_LOCK[1]}"
-  exec {lock_out}<&"${WNMP_MARIADB_LOCK[0]}"
-  printf "FLUSH TABLES WITH READ LOCK;\nSELECT CONCAT('WNMP_BACKUP_LOCKED:', CONNECTION_ID());\n" >&"$lock_in" || return 1
-  if ! read -r -t 60 ready <&"$lock_out" || [[ "$ready" != WNMP_BACKUP_LOCKED:* ]]; then
-    echo '[backup][ERROR] 无法锁定数据库，已取消更新。'
-    return 1
-  fi
-  echo "[backup] 开始全库备份（含账户、权限、存储过程和事件）： ${backup}/all-databases.sql.gz"
-  if ! wnmp_mariadb_dump \
-    --all-databases --routines --events --triggers --hex-blob --skip-lock-tables \
-    --default-character-set=utf8mb4 | gzip -c > "$backup/all-databases.sql.gz"; then
-    echo '[backup][ERROR] 全库备份失败，已取消更新。'
-    return 1
-  fi
-  gzip -t "$backup/all-databases.sql.gz" || return 1
-  echo '[backup] 全库 SQL 已通过压缩校验，正在单独导出账户、角色和权限。'
-  if ! wnmp_export_mariadb_accounts "$backup"; then
-    echo '[backup][ERROR] 账户、角色或权限导出失败，已在停库前取消更新。' >&2
-    return 1
-  fi
-  wnmp_mariadb_sql "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME NOT IN ('mysql','information_schema','performance_schema','sys') ORDER BY SCHEMA_NAME" > "$backup/databases.txt" || return 1
-  mapfile -t databases < "$backup/databases.txt" || return 1
-  if (( ${#databases[@]} )); then
-    wnmp_mariadb_dump \
-      --databases "${databases[@]}" --routines --events --triggers --hex-blob \
-      --skip-lock-tables --default-character-set=utf8mb4 | gzip -c > "$backup/databases.sql.gz" || return 1
-    gzip -t "$backup/databases.sql.gz" || return 1
-  fi
-  printf "SELECT CONCAT('WNMP_BACKUP_LOCKED:', CONNECTION_ID());\n" >&"$lock_in" || return 1
-  if ! read -r -t 10 actual <&"$lock_out" || [[ "$actual" != "$ready" ]]; then
-    echo '[backup][ERROR] 备份锁连接已丢失，已取消更新。'
+  # Refresh the snapshot after compilation. Restore only from this final copy.
+  echo '[backup] 编译已完成，正在备份停库前的最新数据和权限，恢复时使用本次备份。'
+  if ! _wnmp_mariadb_snapshot "$backup"; then
+    echo '[backup][ERROR] 正式备份失败，已在停库前取消更新。' >&2
     return 1
   fi
   stopped=1
