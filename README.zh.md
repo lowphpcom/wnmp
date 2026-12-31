@@ -5,6 +5,12 @@
 ![Platform](https://img.shields.io/badge/Platform-Debian%2012%2F13%20%7C%20Ubuntu%2022--25-green.svg)
 ![Build](https://img.shields.io/badge/Installer-一键安装-orange.svg)
 
+## Debian 13 · Linux 内核紧急安全更新
+
+[DSA-6739-1](https://security-tracker.debian.org/tracker/DSA-6739-1) · Debian 13（trixie）已在 `6.12.123-1` 中修复多项内核漏洞。请尽快升级到该版本或更新版本。
+
+使用 `linux-image-cloud-amd64` 的云主机请在维护窗口重启，再运行 `uname -r`，确认当前内核为 `6.12.123+deb13-cloud-amd64` 或更新版本。
+
 ## 已默认支持Let's Encrypt IP证书保护
 
 在 `wnmp ssl` 中选择 **7）强制重新签发 IP 证书**，或运行 `wnmp ssl force-ip`，支持首次申请失败、尚无已部署证书时重新申请。也可用 `wnmp ssl force-ip 你的公网IPv4` 直接指定地址，请将 `你的公网IPv4` 替换为服务器实际使用的公网 IPv4。

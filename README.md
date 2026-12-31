@@ -7,6 +7,12 @@
 ![Platform](https://img.shields.io/badge/Platform-Debian%2012%2F13%20%7C%20Ubuntu%2022--25-green.svg)
 ![Build](https://img.shields.io/badge/Installer-One%20Command-orange.svg)
 
+## Debian 13 · Urgent Linux kernel security update
+
+[DSA-6739-1](https://security-tracker.debian.org/tracker/DSA-6739-1) · Debian 13 (trixie) fixes multiple kernel vulnerabilities in `6.12.123-1`. Upgrade to this version or later as soon as possible.
+
+On cloud hosts using `linux-image-cloud-amd64`, reboot during a maintenance window and run `uname -r` to confirm the running kernel is `6.12.123+deb13-cloud-amd64` or later.
+
 ##  Let's Encrypt IP certificate protection is now supported by default.
 
 Use option **7** in `wnmp ssl`, or run `wnmp ssl force-ip`, to issue or force reissue an IP certificate, including recovery after a failed first request. To specify the address directly, run `wnmp ssl force-ip YOUR_PUBLIC_IPV4`, replacing `YOUR_PUBLIC_IPV4` with your server's public IPv4 address.
